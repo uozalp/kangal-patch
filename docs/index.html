@@ -85,7 +85,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-family: var(--display); font-weight: 700; font-size: 1.2rem; letter-spacing: -0.01em; }
 .brand img { width: 34px; height: 34px; }
 .nav { display: flex; gap: 22px; margin-left: auto; align-items: center; }
-.nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; font-weight: 500; }
+.nav a { color: var(--muted); text-decoration: none; font-size: 0.95rem; font-weight: 500; white-space: nowrap; }
 .nav a:hover { color: var(--ink); }
 .nav .gh { color: var(--ink); border: 1.5px solid var(--line); border-radius: 9px; padding: 6px 14px; }
 .nav .gh:hover { border-color: var(--blue); }
@@ -100,6 +100,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 /* Hero */
 .hero { padding: clamp(40px, 7vw, 88px) 0 clamp(36px, 6vw, 72px); }
 .hero-grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: clamp(24px, 5vw, 64px); align-items: center; }
+.hero-grid > * { min-width: 0; }
 .hero h1 { font-family: var(--display); font-weight: 800; font-size: clamp(2.5rem, 5.4vw, 4.15rem); line-height: 1.03; letter-spacing: -0.03em; margin: 0 0 22px; text-wrap: balance; }
 .hero .lead { font-size: 1.2rem; color: var(--muted); max-width: 36rem; margin: 0 0 30px; }
 .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 28px; }
@@ -270,8 +271,12 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 }
 @media (max-width: 680px) {
   .nav a:not(.gh):not(.keep) { display: none; }
-  .nav { gap: 14px; }
-  .slack pre { padding: 8px; font-size: 0.63rem; }
+  .header-row, .nav { gap: 12px; }
+  .code.has-copy pre { padding: 44px 20px 18px; }
+  .slack pre { padding: 8px; font-size: 0.6rem; }
+}
+@media (max-width: 380px) {
+  .nav .keep { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -909,13 +914,15 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
 
   /* ---------- Rollout simulator ---------- */
   var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var DUR = { Draining: 3, Upgrading: 4, Rebooting: 3 };
+  // Share of a node's time at which each phase ends.
+  var END = { Draining: 0.3, Upgrading: 0.7, Rebooting: 1 };
   var NEXT = { Draining: "Upgrading", Upgrading: "Rebooting", Rebooting: "Completed" };
+  // secs: how long each node took in a real rollout.
   var GROUPS = [
-    { name: "controlPlane", conc: 1, nodes: ["cp-1", "cp-2", "cp-3"] },
-    { name: "workers", conc: 2, nodes: ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"] }
+    { name: "controlPlane", conc: 1, nodes: ["cp-1", "cp-2", "cp-3"], secs: [142, 140, 142] },
+    { name: "workers", conc: 2, nodes: ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"], secs: [80, 79, 80, 124, 79, 110] }
   ];
-  var TARGET = "v1.12.1", TICK_MS = 600;
+  var TARGET = "v1.12.1", TICK_MS = 600, STEP = 10; // simulated seconds per tick
   var PLAN = "homelab-" + TARGET, APPROVERS = ["alice", "bob"], FAIL_MSG = "booted the old version";
   var HALT_MSG = "failure policy Halt: 1 failed node(s), maxFailures 1";
 
@@ -939,8 +946,8 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
       h.innerHTML = g.name + "<span>concurrency " + g.conc + "</span>";
       var list = document.createElement("div");
       list.className = "nodes";
-      g.nodes.forEach(function (name) {
-        var n = { name: name, group: g, state: "Pending", t: 0, willFail: false };
+      g.nodes.forEach(function (name, i) {
+        var n = { name: name, group: g, secs: g.secs[i], state: "Pending", willFail: false };
         nodes.push(n);
         var d = document.createElement("div");
         d.className = "node";
@@ -954,20 +961,24 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
   }
 
   function fresh() {
-    S = { phase: "Watching", tick: 0, ap: 0, approvals: [], t0: 0, end: 0, pf: 0, lastRound: -99, paused: false, failNext: false, failures: 0, started: false, log: [] };
+    S = { phase: "Watching", now: 0, ap: 0, approvals: [], t0: 0, end: 0, pf: 0, lastRound: -99, paused: false, failNext: false, failures: 0, started: false, log: [] };
     build(); render();
   }
 
-  function log(msg, cls) {
-    S.log.push({ t: S.tick, msg: msg, cls: cls || "" });
+  function log(msg, cls, t) {
+    S.log.push({ t: t || S.now, msg: msg, cls: cls || "" });
+    S.log.sort(function (a, b) { return a.t - b.t; }); // nodes patched together can finish in the same tick
     if (S.log.length > 9) S.log.shift();
   }
   function count(state) { return nodes.filter(function (n) { return n.state === state; }).length; }
-  function running() { return nodes.filter(function (n) { return DUR[n.state]; }).length; }
+  function running() { return nodes.filter(function (n) { return END[n.state]; }).length; }
   function finished() { return S.phase === "Completed" || (S.phase === "Failed" && running() === 0); }
   function pad(s, w) { s = String(s); while (s.length < w) s += " "; return s; }
-  // Simulated minutes, as the operator prints durations: 45m, 1h, 1h12m.
-  function dur(m) { return (m >= 60 ? Math.floor(m / 60) + "h" : "") + (m % 60 || m < 60 ? m % 60 + "m" : ""); }
+  // Simulated seconds, as the operator prints durations: 45s, 2m22s, 1h12m.
+  function dur(s) {
+    var out = (s >= 3600 ? Math.floor(s / 3600) + "h" : "") + (s >= 60 ? Math.floor(s % 3600 / 60) + "m" : "") + s % 60 + "s";
+    return out.replace(/m0s$/, "m").replace(/h0m$/, "h");
+  }
 
   function renderSlack(shown) {
     var who = S.approvals.map(function (a) { return "<span class='at'>@" + a + "</span>"; }).join(", ");
@@ -1014,7 +1025,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
       d.querySelector("i").textContent = n.state;
     });
     elLog.innerHTML = S.log.map(function (e) {
-      return "<div class='" + e.cls + "'><span class='t'>+" + e.t + "m</span>" + e.msg + "</div>";
+      return "<div class='" + e.cls + "'><span class='t'>+" + dur(e.t) + "</span>" + e.msg + "</div>";
     }).join("");
     bRun.textContent = S.started ? "Restart" : "Run rollout";
     var live = S.started && !finished();
@@ -1028,7 +1039,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
 
   function tick() {
     if (finished()) { stop(); render(); return; }
-    S.tick++;
+    S.now += STEP;
 
     if (S.phase === "Watching") {
       S.ap++;
@@ -1041,7 +1052,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
       render(); return;
     }
 
-    if (S.phase === "Pending") { S.phase = "Preflighting"; S.t0 = S.tick; log("preflight started"); }
+    if (S.phase === "Pending") { S.phase = "Preflighting"; S.t0 = S.now; log("preflight started"); }
     if (S.phase === "Preflighting") {
       S.pf++;
       var msgs = { 1: "preflight: Kubernetes API is ready", 2: "preflight: Talos credentials work", 3: "preflight: installer image found" };
@@ -1051,22 +1062,22 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
     }
 
     nodes.forEach(function (n) {
-      if (!DUR[n.state]) return;
-      n.t++;
-      if (n.t < DUR[n.state]) return;
+      if (!END[n.state]) return;
+      var at = Math.round(n.start + n.secs * END[n.state]);
+      if (S.now < at) return;
       if (n.state === "Upgrading" && n.willFail) {
-        n.state = "Failed"; S.failures++; n.took = S.tick - n.start;
-        log(n.name + " failed: " + FAIL_MSG, "bad");
+        n.state = "Failed"; S.failures++; n.took = at - n.start;
+        log(n.name + " failed: " + FAIL_MSG, "bad", at);
         return;
       }
-      n.state = NEXT[n.state]; n.t = 0;
-      if (n.state === "Upgrading") log(n.name + " upgrading Talos to " + TARGET);
-      else if (n.state === "Rebooting") log(n.name + " rebooting");
-      else if (n.state === "Completed") { n.took = S.tick - n.start; log(n.name + " completed", "good"); }
+      n.state = NEXT[n.state];
+      if (n.state === "Upgrading") log(n.name + " upgrading Talos to " + TARGET, "", at);
+      else if (n.state === "Rebooting") log(n.name + " rebooting", "", at);
+      else if (n.state === "Completed") { n.took = at - n.start; log(n.name + " completed", "good", at); }
     });
 
     if (S.phase === "InProgress" && S.failures >= 1) {
-      S.phase = "Failed"; S.end = S.tick;
+      S.phase = "Failed"; S.end = S.now;
       log("plan Failed: failure threshold reached (Halt)", "bad");
     }
 
@@ -1076,19 +1087,19 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
         var members = nodes.filter(function (n) { return n.group === g; });
         if (members.every(function (n) { return n.state === "Completed"; })) continue;
         var pending = members.filter(function (n) { return n.state === "Pending"; });
-        var free = g.conc - members.filter(function (n) { return DUR[n.state]; }).length;
-        if (pending.length && free > 0 && S.tick - S.lastRound >= 2) {
+        var free = g.conc - members.filter(function (n) { return END[n.state]; }).length;
+        if (pending.length && free > 0 && S.now - S.lastRound >= 2 * STEP) {
           pending.slice(0, free).forEach(function (n) {
-            n.state = "Draining"; n.t = 0; n.start = S.tick;
+            n.state = "Draining"; n.start = S.now;
             if (S.failNext) { n.willFail = true; S.failNext = false; }
             log(n.name + " draining, respecting PodDisruptionBudgets");
           });
-          S.lastRound = S.tick;
+          S.lastRound = S.now;
         }
         break;
       }
       if (nodes.every(function (n) { return n.state === "Completed"; })) {
-        S.phase = "Completed"; S.end = S.tick; log("plan Completed: all nodes processed", "good");
+        S.phase = "Completed"; S.end = S.now; log("plan Completed: all nodes processed", "good");
       }
     }
     render();
