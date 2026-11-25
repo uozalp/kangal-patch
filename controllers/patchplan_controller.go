@@ -225,7 +225,7 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 			}
 			return ctrl.Result{RequeueAfter: 15 * time.Minute}, nil
 		}
-		if err := r.setMessage(ctx, patchPlan, "Waiting for maintenance window opening at "+nextWindow.UTC().Format(time.RFC3339)); err != nil {
+		if err := r.setMessage(ctx, patchPlan, "Waiting for maintenance window opening at "+nextWindow.Format(time.RFC3339)); err != nil {
 			return ctrl.Result{}, err
 		}
 		requeueDuration := max(time.Until(nextWindow), time.Second) // <= 0 would mean no requeue at all

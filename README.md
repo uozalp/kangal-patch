@@ -317,12 +317,13 @@ Restrict patching to specific time windows and exclude certain dates:
 ```yaml
 spec:
   maintenance:
+    timeZone: Europe/Copenhagen  # IANA zone name, DST-aware (default: UTC)
     excludeDates:             # holidays, blackout periods (YYYY-MM-DD)
       - "2026-12-24"
       - "2026-12-25"
       - "2026-12-31"
 
-    windows:                  # when patching is allowed (UTC)
+    windows:                  # when patching is allowed (in timeZone)
       - days: ["Monday", "Friday"]
         startTime: "01:00"
         endTime: "05:00"
@@ -335,7 +336,8 @@ spec:
         endTime: "04:00"
 ```
 
-- All times are UTC.
+- Times and dates are evaluated in `timeZone`, an IANA name such as `Europe/Copenhagen` or `America/New_York`. Omit it for UTC. An unknown zone blocks patching and is reported in the status message.
+- Daylight saving is followed automatically. A start or end time that does not exist on the spring-forward day (e.g. `02:30` when clocks jump from 02:00 to 03:00) is shifted forward by the gap; on the fall-back day a window covering the repeated hour stays open through both occurrences.
 - Day names accept full names or 3-letter abbreviations, case-insensitive.
 - Omit `days` or use `["Any"]` to match every day.
 - Windows may span midnight.
@@ -662,14 +664,15 @@ because a kubelet must never run newer than the control plane it connects to.
 |-------|------|-------------|
 | `excludeDates` | []string | Dates (YYYY-MM-DD) on which patching is not allowed |
 | `windows` | []MaintenanceWindow | Time windows in which patching is allowed |
+| `timeZone` | string | IANA time zone for `windows` and `excludeDates`, e.g. `Europe/Copenhagen`. Default `UTC` |
 
 #### MaintenanceWindow
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `days` | []string | Days of the week, e.g. `Monday`, `Mon`. Empty means all days |
-| `startTime` | string | Start time, `HH:MM` (UTC) |
-| `endTime` | string | End time, `HH:MM` (UTC) |
+| `startTime` | string | Start time, `HH:MM` (in `timeZone`) |
+| `endTime` | string | End time, `HH:MM` (in `timeZone`) |
 | `disabled` | bool | Temporarily disable this window |
 
 ### Operator flags

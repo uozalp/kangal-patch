@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	_ "time/tzdata" // embed the IANA database so zones resolve regardless of the container image
 
 	"github.com/uozalp/kangal-patch/api/v1alpha1"
 )
@@ -14,6 +15,12 @@ func IsInMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (bool,
 	if spec == nil {
 		return true, ""
 	}
+
+	loc, err := location(spec.TimeZone)
+	if err != nil {
+		return false, err.Error()
+	}
+	now = now.In(loc)
 
 	// Check if current date is excluded
 	if isExcludedDate(spec.ExcludeDates, now) {
@@ -44,9 +51,25 @@ func IsInMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (bool,
 	return false, "current time is not within any maintenance window"
 }
 
-// isExcludedDate checks if the given date is in the excluded dates list
+// location resolves an IANA time zone name; empty means UTC.
+func location(name string) (*time.Location, error) {
+	if name == "" {
+		return time.UTC, nil
+	}
+	// "Local" would silently follow the operator host's zone.
+	if name == "Local" {
+		return nil, fmt.Errorf("invalid timeZone %q: use an IANA name such as Europe/Copenhagen", name)
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("invalid timeZone %q: %w", name, err)
+	}
+	return loc, nil
+}
+
+// isExcludedDate checks if the calendar date of now, in its own location, is in the excluded dates list
 func isExcludedDate(excludeDates []string, now time.Time) bool {
-	currentDate := now.UTC().Format("2006-01-02")
+	currentDate := now.Format("2006-01-02")
 	for _, excludeDate := range excludeDates {
 		if excludeDate == currentDate {
 			return true
@@ -55,10 +78,10 @@ func isExcludedDate(excludeDates []string, now time.Time) bool {
 	return false
 }
 
-// isInWindow checks if the given time is within the maintenance window
+// isInWindow checks if the given time is within the maintenance window.
+// The window is evaluated in the location of now.
 func isInWindow(window v1alpha1.MaintenanceWindow, now time.Time) (bool, error) {
-	// Use UTC for all time comparisons
-	nowInTZ := now.UTC()
+	nowInTZ := now
 
 	// Parse start and end times
 	startTime, err := parseTimeOfDay(window.StartTime, nowInTZ)
@@ -132,15 +155,19 @@ func parseTimeOfDay(timeStr string, referenceDate time.Time) (time.Time, error) 
 		return time.Time{}, fmt.Errorf("failed to parse time: %w", err)
 	}
 
-	return time.Date(
-		referenceDate.Year(),
-		referenceDate.Month(),
-		referenceDate.Day(),
-		hour,
-		minute,
-		0, 0,
-		referenceDate.Location(),
-	), nil
+	y, m, d := referenceDate.Date()
+	loc := referenceDate.Location()
+	t := time.Date(y, m, d, hour, minute, 0, 0, loc)
+	if t.Hour() == hour && t.Minute() == minute {
+		return t, nil
+	}
+
+	// The wall time falls in a DST gap (e.g. 02:30 when clocks jump 02:00 -> 03:00).
+	// time.Date does not guarantee which side it picks, so interpret it with the
+	// pre-transition offset, which shifts it forward by the gap length (02:30 -> 03:30).
+	_, offsetBefore := t.Add(-24 * time.Hour).Zone()
+	wall := time.Date(y, m, d, hour, minute, 0, 0, time.UTC)
+	return wall.Add(-time.Duration(offsetBefore) * time.Second).In(loc), nil
 }
 
 // NextMaintenanceWindow returns the next time a maintenance window will open
@@ -150,17 +177,23 @@ func NextMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (time.
 		return now, nil
 	}
 
+	loc, err := location(spec.TimeZone)
+	if err != nil {
+		return time.Time{}, err
+	}
+	now = now.In(loc)
+
 	// Without windows only excluded dates block: the next open time is the start of the first free day.
 	if len(spec.Windows) == 0 {
 		for i := range 366 {
-			d := now.UTC().AddDate(0, 0, i)
+			d := now.AddDate(0, 0, i)
 			if isExcludedDate(spec.ExcludeDates, d) {
 				continue
 			}
 			if i == 0 {
 				return now, nil
 			}
-			return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC), nil
+			return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc), nil
 		}
 		return time.Time{}, fmt.Errorf("every day in the next year is excluded")
 	}
@@ -182,13 +215,11 @@ func NextMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (time.
 				continue
 			}
 
-			checkDateInTZ := checkDate.UTC()
-
-			if !isDayMatch(window.Days, checkDateInTZ) {
+			if !isDayMatch(window.Days, checkDate) {
 				continue
 			}
 
-			startTime, err := parseTimeOfDay(window.StartTime, checkDateInTZ)
+			startTime, err := parseTimeOfDay(window.StartTime, checkDate)
 			if err != nil {
 				continue
 			}

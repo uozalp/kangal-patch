@@ -194,6 +194,11 @@ spec:
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
                       type: string
                     type: array
+                  timeZone:
+                    description: |-
+                      TimeZone is the IANA time zone name (e.g., "Europe/Copenhagen") in which windows and
+                      excludeDates are evaluated, including daylight saving transitions. Defaults to UTC.
+                    type: string
                   windows:
                     description: Windows defines time windows when patching is allowed
                     items:
@@ -214,12 +219,12 @@ spec:
                           type: boolean
                         endTime:
                           description: EndTime is the end time in HH:MM format (e.g.,
-                            "05:00")
+                            "05:00"), in the maintenance timeZone
                           pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                           type: string
                         startTime:
                           description: StartTime is the start time in HH:MM format
-                            (e.g., "01:00")
+                            (e.g., "01:00"), in the maintenance timeZone
                           pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                           type: string
                       required:

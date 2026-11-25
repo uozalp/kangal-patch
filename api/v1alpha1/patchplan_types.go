@@ -400,6 +400,11 @@ type MaintenanceSpec struct {
 	// Windows defines time windows when patching is allowed
 	// +optional
 	Windows []MaintenanceWindow `json:"windows,omitempty"`
+
+	// TimeZone is the IANA time zone name (e.g., "Europe/Copenhagen") in which windows and
+	// excludeDates are evaluated, including daylight saving transitions. Defaults to UTC.
+	// +optional
+	TimeZone string `json:"timeZone,omitempty"`
 }
 
 // MaintenanceWindow defines a time window for patching
@@ -410,11 +415,11 @@ type MaintenanceWindow struct {
 	// +optional
 	Days []string `json:"days,omitempty"`
 
-	// StartTime is the start time in HH:MM format (e.g., "01:00")
+	// StartTime is the start time in HH:MM format (e.g., "01:00"), in the maintenance timeZone
 	// +kubebuilder:validation:Pattern="^([01][0-9]|2[0-3]):[0-5][0-9]$"
 	StartTime string `json:"startTime"`
 
-	// EndTime is the end time in HH:MM format (e.g., "05:00")
+	// EndTime is the end time in HH:MM format (e.g., "05:00"), in the maintenance timeZone
 	// +kubebuilder:validation:Pattern="^([01][0-9]|2[0-3]):[0-5][0-9]$"
 	EndTime string `json:"endTime"`
 

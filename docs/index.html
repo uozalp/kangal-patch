@@ -658,17 +658,18 @@ $ kubectl get patchjob</code></pre>
       </div>
 
       <div role="tabpanel">
-        <p class="tab-note">Patching pauses outside the windows and on excluded dates. All times are UTC, windows may span midnight, and omitting <code>days</code> matches every day.</p>
+        <p class="tab-note">Patching pauses outside the windows and on excluded dates. Times use the IANA <code>timeZone</code> (default UTC) and follow daylight saving, windows may span midnight, and omitting <code>days</code> matches every day.</p>
         <div class="code has-copy">
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="yaml">spec:
   maintenance:
+    timeZone: Europe/Copenhagen  # IANA zone name, DST-aware (default: UTC)
     excludeDates:             # holidays, blackout periods (YYYY-MM-DD)
       - "2026-12-24"
       - "2026-12-25"
       - "2026-12-31"
 
-    windows:                  # when patching is allowed (UTC)
+    windows:                  # when patching is allowed (in timeZone)
       - days: ["Monday", "Friday"]
         startTime: "01:00"
         endTime: "05:00"

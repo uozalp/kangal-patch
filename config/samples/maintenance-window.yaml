@@ -41,6 +41,9 @@ spec:
 
   # Maintenance windows configuration
   maintenance:
+    # IANA time zone for windows and excludeDates (default: UTC); daylight saving is handled
+    timeZone: Europe/Copenhagen
+
     # Exclude specific dates (e.g., holidays, important business days)
     excludeDates:
       - "2026-12-24"
