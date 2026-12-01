@@ -7,8 +7,10 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,7 +29,7 @@ const (
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme, coordinationv1.AddToScheme, patchv1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{appsv1.AddToScheme, batchv1.AddToScheme, corev1.AddToScheme, coordinationv1.AddToScheme, storagev1.AddToScheme, patchv1alpha1.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}
@@ -477,5 +479,41 @@ func TestBlocksPlanOrdersPendingByAge(t *testing.T) {
 	tieB := &patchv1alpha1.PatchPlan{ObjectMeta: metav1.ObjectMeta{Name: "b", CreationTimestamp: now}}
 	if !blocksPlan(tieA, tieB) || blocksPlan(tieB, tieA) {
 		t.Fatal("equal timestamps must fall back to name order")
+	}
+}
+
+func TestScheduleNodesPatchesControlPlaneOneAtATimeAcrossPlans(t *testing.T) {
+	spec := patchv1alpha1.PatchPlanSpec{
+		Groups:   map[string]patchv1alpha1.GroupSpec{"controlPlane": {Concurrency: 2}},
+		Strategy: patchv1alpha1.StrategySpec{Order: []string{"controlPlane"}},
+	}
+	plan := testPlan(spec)
+	cp1, cp2, cp3 := testNode("cp-1", cpLabel, ""), testNode("cp-2", cpLabel, ""), testNode("cp-3", cpLabel, "")
+	rollout, err := scheduling.Resolve([]corev1.Node{cp2, cp3}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := jobFor("cp-1", "controlPlane", patchv1alpha1.PatchJobPhaseRebooting)
+	other.Name, other.Spec.PatchPlanRef = "other-cp-1", "other"
+	r := testReconciler(t, plan, &cp1, &cp2, &cp3, other)
+	ctx := context.Background()
+
+	if _, err := r.scheduleNodes(ctx, plan, rollout, map[string]*patchv1alpha1.PatchJob{}, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listJobNodes(t, r); !slices.Equal(got, []string{"cp-1"}) {
+		t.Fatalf("jobs = %v, want only the other plan's cp-1", got)
+	}
+
+	// Other plan done: only one of the two free slots is used for a control plane node.
+	other.Status.Phase = patchv1alpha1.PatchJobPhaseCompleted
+	if err := r.Status().Update(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.scheduleNodes(ctx, plan, rollout, map[string]*patchv1alpha1.PatchJob{}, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listJobNodes(t, r); !slices.Equal(got, []string{"cp-1", "cp-2"}) {
+		t.Fatalf("jobs = %v, want cp-2 added alone", got)
 	}
 }

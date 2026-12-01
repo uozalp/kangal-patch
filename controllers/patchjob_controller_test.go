@@ -54,6 +54,9 @@ type fakeTalos struct {
 	schematic     string
 	upgradeImages []string
 	upgradeErr    error
+
+	machineUnready string
+	etcdUnhealthy  string
 }
 
 func (f *fakeTalos) GetVersion(context.Context, string) (string, error) { return f.version, nil }
@@ -67,6 +70,12 @@ func (f *fakeTalos) Upgrade(_ context.Context, _, image string) error {
 func (f *fakeTalos) PatchKubeletVersion(context.Context, string, string) error { return nil }
 func (f *fakeTalos) PatchControlPlaneVersion(context.Context, string, string, string, string) error {
 	return nil
+}
+func (f *fakeTalos) MachineUnready(context.Context, string) (string, error) {
+	return f.machineUnready, nil
+}
+func (f *fakeTalos) EtcdUnhealthy(context.Context, []string) (string, error) {
+	return f.etcdUnhealthy, nil
 }
 func (f *fakeTalos) Close() error { return nil }
 
@@ -82,8 +91,9 @@ func newJobHarness(t *testing.T, talosVersion string, extra ...client.Object) *j
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "n1"},
 		Status: corev1.NodeStatus{
-			Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.1"}},
-			NodeInfo:  corev1.NodeSystemInfo{BootID: "boot-1"},
+			Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.1"}},
+			NodeInfo:   corev1.NodeSystemInfo{BootID: "boot-1"},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
 		},
 	}
 	plan := &patchv1alpha1.PatchPlan{
@@ -175,10 +185,11 @@ func TestPatchJobWalksPendingToCompleted(t *testing.T) {
 	}
 	h := newJobHarness(t, "v1.10.0", workload)
 
-	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseHealthGate)
 	if j := h.job(); j.Status.TargetTalosVersion != "v1.11.0" || j.Status.CurrentTalosVersion != "v1.10.0" {
 		t.Fatalf("versions not recorded: %+v", j.Status)
 	}
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
 
 	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseDraining)
 	if !h.node().Spec.Unschedulable {
@@ -206,10 +217,11 @@ func TestPatchJobWalksPendingToCompleted(t *testing.T) {
 	}
 
 	h.rebooted("boot-2")
-	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostRebootHealth)
 	if h.node().Spec.Unschedulable {
-		t.Fatal("node still cordoned after completion")
+		t.Fatal("node still cordoned after reboot")
 	}
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
 	if h.job().Status.CompletionTime == nil {
 		t.Fatal("CompletionTime not set")
 	}
@@ -222,7 +234,7 @@ func TestPatchJobSchematicChangeAtSameVersionUpgrades(t *testing.T) {
 		schematic string
 		wantPhase patchv1alpha1.PatchJobPhase
 	}{
-		{"other schematic", "a1a1", patchv1alpha1.PatchJobPhasePending},
+		{"other schematic", "a1a1", patchv1alpha1.PatchJobPhaseHealthGate},
 		{"same schematic", want, patchv1alpha1.PatchJobPhaseCompleted},
 	}
 	for _, tc := range tests {
@@ -291,6 +303,7 @@ func TestPatchJobDrainTimesOutWhenPodsRemain(t *testing.T) {
 	}
 	h := newJobHarness(t, "v1.10.0", stuck)
 	h.step() // init
+	h.step() // health gate
 	h.step() // Pending -> Draining (eviction leaves the pod terminating)
 	h.wantPhase(h.job().Status.Phase, patchv1alpha1.PatchJobPhaseDraining)
 
@@ -341,4 +354,87 @@ func TestDrainTimeoutDefaultsWhenUnset(t *testing.T) {
 	if got := drainTimeout(plan); got != time.Minute {
 		t.Fatalf("got %s, want 1m", got)
 	}
+}
+
+func TestPatchJobHealthGate(t *testing.T) {
+	setup := func(t *testing.T, gate *patchv1alpha1.HealthGateSpec) *jobHarness {
+		h := newJobHarness(t, "v1.10.0")
+		ctx := context.Background()
+		n := h.node()
+		n.Labels = map[string]string{cpLabel: ""}
+		if err := h.r.Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		var plan patchv1alpha1.PatchPlan
+		if err := h.r.Get(ctx, types.NamespacedName{Name: "plan"}, &plan); err != nil {
+			t.Fatal(err)
+		}
+		plan.Spec.Groups = map[string]patchv1alpha1.GroupSpec{"controlPlane": {HealthGate: gate}}
+		if err := h.r.Update(ctx, &plan); err != nil {
+			t.Fatal(err)
+		}
+		j := h.job()
+		j.Spec.Group = "controlPlane"
+		if err := h.r.Update(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		h.talos.etcdUnhealthy = "etcd on 10.0.0.1 sees no leader"
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseHealthGate)
+		return h
+	}
+
+	t.Run("waits for etcd, then fails after the timeout", func(t *testing.T) {
+		h := setup(t, nil)
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseHealthGate)
+		if msg := h.job().Status.Message; !strings.Contains(msg, "sees no leader") {
+			t.Fatalf("message %q does not name the failing check", msg)
+		}
+
+		j := h.job()
+		j.Status.HealthGateStartTime = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+		if err := h.r.Status().Update(context.Background(), j); err != nil {
+			t.Fatal(err)
+		}
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseFailed)
+		if h.node().Spec.Unschedulable {
+			t.Fatal("node cordoned although the gate never passed")
+		}
+	})
+
+	t.Run("group opts out of the etcd check", func(t *testing.T) {
+		h := setup(t, &patchv1alpha1.HealthGateSpec{Etcd: ptr.To(false)})
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
+	})
+}
+
+func TestPatchJobPostRebootHealthRunsHealthChecks(t *testing.T) {
+	h := newJobHarness(t, "v1.11.0")
+	ctx := context.Background()
+	var plan patchv1alpha1.PatchPlan
+	if err := h.r.Get(ctx, types.NamespacedName{Name: "plan"}, &plan); err != nil {
+		t.Fatal(err)
+	}
+	plan.Spec.HealthChecks = []patchv1alpha1.HealthCheck{{
+		Description: "flag set", APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: "flag",
+		Expr: "object.data.ok == 'true'",
+	}}
+	if err := h.r.Update(ctx, &plan); err != nil {
+		t.Fatal(err)
+	}
+	h.step() // init: already at target, Completed; force the post-reboot phase instead
+	j := h.job()
+	j.Status.Phase = patchv1alpha1.PatchJobPhasePostRebootHealth
+	if err := h.r.Status().Update(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostRebootHealth)
+	if msg := h.job().Status.Message; !strings.Contains(msg, `health check "flag set"`) {
+		t.Fatalf("message %q does not name the failing health check", msg)
+	}
+
+	if err := h.r.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "flag", Namespace: "default"}, Data: map[string]string{"ok": "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
 }

@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,25 +41,41 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 				finished = false
 			}
 		}
-		if finished {
+		if finished || preHookFailed(&patchPlan.Status, group.Name) != nil {
+			// The next group starts only once this one's post hooks have finished
+			if wait, err := r.gateOnPostHooks(ctx, patchPlan, group, jobsByNode); err != nil || wait > 0 {
+				return ctrl.Result{RequeueAfter: wait}, err
+			}
 			continue
 		}
 
 		if len(pending) == 0 {
 			logger.Info("all nodes of the group are scheduled, waiting for them to finish", "group", group.Name)
-			return ctrl.Result{RequeueAfter: requeueWhenJobsInProgress}, nil
+			return ctrl.Result{RequeueAfter: requeueWhenJobsInProgress}, r.reportHealthWait(ctx, patchPlan, group, jobsByNode)
 		}
 
 		free := group.Concurrency - activeLeases[group.Name]
 		if free <= 0 {
 			logger.Info("group is at max concurrency, waiting for a lease to be released",
 				"group", group.Name, "active", activeLeases[group.Name], "concurrency", group.Concurrency)
-			return ctrl.Result{RequeueAfter: requeueWhenAtMaxConcurrency}, nil
+			return ctrl.Result{RequeueAfter: requeueWhenAtMaxConcurrency}, r.reportHealthWait(ctx, patchPlan, group, jobsByNode)
+		}
+
+		if wait, err := r.gateOnPrePull(ctx, patchPlan, rollout, group, jobsByNode); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, err
 		}
 
 		if wait := delayRemaining(patchPlan, jobsByNode); wait > 0 {
 			logger.Info("waiting for delayBetweenNodes", "remaining", wait)
 			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+
+		if wait, err := r.gateOnHealthChecks(ctx, patchPlan, group.Name); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, err
+		}
+
+		if wait, err := r.gateOnPreHooks(ctx, patchPlan, group.Name); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, err
 		}
 
 		if err := r.markInProgress(ctx, patchPlan); err != nil {
@@ -78,11 +95,27 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 				break
 			}
 
+			busy, err := r.controlPlaneBusy(ctx, node)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if busy != "" {
+				if created == 0 {
+					logger.Info("waiting for another control plane node to finish", "node", node.Name, "busy", busy)
+					return ctrl.Result{RequeueAfter: requeueWhenJobsInProgress}, r.setMessage(ctx, patchPlan,
+						fmt.Sprintf("Waiting for control plane node %s to finish; control plane nodes are patched one at a time", busy))
+				}
+				break
+			}
+
 			if err := r.createPatchJob(ctx, patchPlan, node, group.Name); err != nil {
 				return ctrl.Result{}, err
 			}
 			activeLeases[group.Name]++
 			created++
+			if nodeutil.IsControlPlane(node) {
+				break // the cache may not show the new job yet, so never start a second one this round
+			}
 		}
 
 		return ctrl.Result{RequeueAfter: requeueForNextNode}, nil
@@ -90,6 +123,17 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 
 	// Every group has finished; allNodesProcessed completes the plan once the counts catch up
 	return ctrl.Result{RequeueAfter: requeueWhenJobsInProgress}, nil
+}
+
+// reportHealthWait names the health gate a running job of the group waits for in the plan message.
+func (r *PatchPlanReconciler) reportHealthWait(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, group *scheduling.Group, jobsByNode map[string]*patchv1alpha1.PatchJob) error {
+	for i := range group.Nodes {
+		job, ok := jobsByNode[group.Nodes[i].Name]
+		if ok && strings.HasPrefix(job.Status.Message, healthGateMessage) {
+			return r.setMessage(ctx, patchPlan, fmt.Sprintf("Node %s (%s) is %s", job.Spec.NodeName, job.Status.Phase, job.Status.Message))
+		}
+	}
+	return nil
 }
 
 // delayRemaining is how much of delayBetweenNodes is left, counted from the later of the last node
@@ -113,8 +157,8 @@ func delayRemaining(patchPlan *patchv1alpha1.PatchPlan, jobsByNode map[string]*p
 // markInProgress moves the plan to InProgress before a job is created (also resumes after a failure or completion).
 func (r *PatchPlanReconciler) markInProgress(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) error {
 	switch patchPlan.Status.Phase {
-	case patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhaseFailed, patchv1alpha1.PatchPhaseCompleted,
-		patchv1alpha1.PatchPhaseCancelled, "":
+	case patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseFailed,
+		patchv1alpha1.PatchPhaseCompleted, patchv1alpha1.PatchPhaseCancelled, "":
 	default:
 		return nil
 	}

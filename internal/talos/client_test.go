@@ -1,11 +1,20 @@
 package talos
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
+	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
+	"github.com/siderolabs/talos/pkg/machinery/client"
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestDecodePEM(t *testing.T) {
@@ -74,6 +83,71 @@ func TestKubernetesPatchesApplyToMachineConfig(t *testing.T) {
 				if !strings.Contains(string(b), w) {
 					t.Errorf("patched config lacks %q:\n%s", w, b)
 				}
+			}
+		})
+	}
+}
+
+// fakeImages streams progress messages, then ends with end (io.EOF for success). With stall it
+// blocks after the progress messages until the call is cancelled.
+type fakeImages struct {
+	machineapi.ImageServiceClient
+	progress int
+	stall    bool
+	end      error
+}
+
+func (f *fakeImages) Pull(ctx context.Context, _ *machineapi.ImageServicePullRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[machineapi.ImageServicePullResponse], error) {
+	return &fakePullStream{ctx: ctx, f: f}, nil
+}
+
+type fakePullStream struct {
+	grpc.ClientStream
+	ctx context.Context
+	f   *fakeImages
+}
+
+func (s *fakePullStream) Recv() (*machineapi.ImageServicePullResponse, error) {
+	if s.f.progress > 0 {
+		s.f.progress--
+		time.Sleep(5 * time.Millisecond)
+		return &machineapi.ImageServicePullResponse{}, nil
+	}
+	if s.f.stall {
+		<-s.ctx.Done()
+		return nil, status.FromContextError(s.ctx.Err()).Err()
+	}
+	return nil, s.f.end
+}
+
+func TestPullImage(t *testing.T) {
+	tests := []struct {
+		name    string
+		images  *fakeImages
+		wantErr string
+		target  error
+	}{
+		// Progress arrives more often than the stall window, so a long pull keeps going.
+		{"progressing pull completes", &fakeImages{progress: 10, end: io.EOF}, "", nil},
+		{"no progress aborts", &fakeImages{progress: 2, stall: true}, "no pull progress for 20ms", nil},
+		{"old Talos", &fakeImages{end: status.Error(codes.Unimplemented, "unknown service")}, "", ErrImageAPIUnsupported},
+		{"registry error", &fakeImages{end: status.Error(codes.NotFound, "manifest unknown")}, "manifest unknown", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Client{client: &client.Client{ImageClient: tt.images}}
+			err := c.PullImage(context.Background(), "10.0.0.1", "ghcr.io/siderolabs/installer:v1.13.0", 20*time.Millisecond)
+			switch {
+			case tt.target != nil:
+				if !errors.Is(err, tt.target) {
+					t.Fatalf("err = %v, want %v", err, tt.target)
+				}
+			case tt.wantErr == "":
+				if err != nil {
+					t.Fatalf("err = %v, want nil", err)
+				}
+			case err == nil || !strings.Contains(err.Error(), tt.wantErr):
+				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
 	}

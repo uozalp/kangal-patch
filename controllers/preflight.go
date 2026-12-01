@@ -163,10 +163,14 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 			len(rollout.Unassigned), truncatedList(rollout.Unassigned, preflightMaxNamesInMessages))
 	}
 
+	checkHealthCheckExpressions(&patchPlan.Spec, res)
 	checkUpgradeOrder(patchPlan.Spec.Target, rollout, res)
 	r.checkAPIServerSkew(patchPlan.Spec.Target, rollout, res)
 	if err := rollout.CheckControlPlaneQuorum(); err != nil {
 		res.fail(reasonControlPlaneQuorum, "%v", err)
+	}
+	if err := r.warnTwoControlPlaneNodes(ctx, rollout, res); err != nil {
+		return nil, err
 	}
 
 	if err := r.checkConflictingPlans(ctx, patchPlan, targetNodes, res); err != nil {
@@ -183,6 +187,28 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	checkVersionCompatibility(ctx, patchPlan.Spec.Target, probes, res)
 
 	return res, nil
+}
+
+// warnTwoControlPlaneNodes notes in the passed checks that a cluster with exactly two control plane
+// nodes loses etcd quorum while one of them reboots. It does not block the plan.
+func (r *PatchPlanReconciler) warnTwoControlPlaneNodes(ctx context.Context, rollout *scheduling.Rollout, res *preflightResult) error {
+	if len(rollout.ControlPlaneNodes()) == 0 {
+		return nil
+	}
+	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, nil)
+	if err != nil {
+		return err
+	}
+	controlPlane := 0
+	for i := range nodes {
+		if nodeutil.IsControlPlane(&nodes[i]) {
+			controlPlane++
+		}
+	}
+	if controlPlane == 2 {
+		res.pass("WARNING: the cluster has exactly 2 control plane nodes; etcd loses quorum and the Kubernetes API is unavailable while one of them reboots")
+	}
+	return nil
 }
 
 // describeRollout summarizes the node count and concurrency of every group in schedule order.
@@ -249,7 +275,7 @@ func checkKubeletSkew(targetVersion, apiServerVersion string, res *preflightResu
 // simultaneously applied plans proceeds.
 func blocksPlan(other, plan *patchv1alpha1.PatchPlan) bool {
 	switch other.Status.Phase {
-	case patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
+	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
 		return true
 	case "", patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePreflighting:
 		if !other.CreationTimestamp.Equal(&plan.CreationTimestamp) {

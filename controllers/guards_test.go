@@ -75,7 +75,7 @@ func TestPatchJobDowngradeRules(t *testing.T) {
 		talos  string
 		want   patchv1alpha1.PatchJobPhase
 	}{
-		{"talos rollback with flag", patchv1alpha1.TargetSpec{TalosVersion: "v1.11.0", AllowTalosDowngrade: true}, "v1.12.0", patchv1alpha1.PatchJobPhasePending},
+		{"talos rollback with flag", patchv1alpha1.TargetSpec{TalosVersion: "v1.11.0", AllowTalosDowngrade: true}, "v1.12.0", patchv1alpha1.PatchJobPhaseHealthGate},
 		{"kubernetes downgrade with flag", patchv1alpha1.TargetSpec{KubernetesVersion: "v1.32.0", AllowTalosDowngrade: true}, "v1.12.0", patchv1alpha1.PatchJobPhaseFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,6 +106,7 @@ func TestPatchJobRefusesDowngrade(t *testing.T) {
 func TestPatchJobUpgradeStartFailureReleasesCordon(t *testing.T) {
 	h := newJobHarness(t, "v1.10.0")
 	h.step() // init
+	h.step() // health gate
 	h.step() // cordon + drain
 	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseUpgrading)
 	if !h.node().Spec.Unschedulable {

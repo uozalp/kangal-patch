@@ -74,6 +74,11 @@ controllerManager:
 rbac:
   # Specifies whether RBAC resources should be created
   create: true
+  # Extra ClusterRole rules, e.g. get/list on the kinds used by PatchPlan healthChecks:
+  #   - apiGroups: ["postgresql.cnpg.io"]
+  #     resources: ["clusters"]
+  #     verbs: ["get", "list"]
+  extraRules: []
 
 # Slack approval of auto-update releases (see the README). Disabled unless channelID is set.
 slack:

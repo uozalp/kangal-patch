@@ -35,6 +35,16 @@ func IsControlPlane(node *corev1.Node) bool {
 	return false
 }
 
+// IsReady reports whether the node's Ready condition is True.
+func IsReady(node *corev1.Node) bool {
+	for _, c := range node.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
 // ListMatchingNodes retrieves all nodes matching the specified label selector.
 // If nodeSelector is nil or empty, all nodes are returned.
 func ListMatchingNodes(ctx context.Context, c client.Client, nodeSelector *metav1.LabelSelector) ([]corev1.Node, error) {

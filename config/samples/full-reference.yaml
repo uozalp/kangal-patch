@@ -1,0 +1,236 @@
+# Reference PatchPlan showing every available option with a short explanation.
+# Values marked "default" are what you get when the field is omitted; delete what you don't need.
+# Most plans only need target, talosConfig and perhaps strategy/groups, see the other samples.
+apiVersion: kangalpatch.ozalp.dk/v1alpha1
+kind: PatchPlan
+metadata:
+  name: full-reference           # PatchPlan is cluster-scoped, no namespace
+  annotations:
+    # Only used by auto-update templates with Slack approval: shown as extra fields in the Slack message
+    slack.kangalpatch.ozalp.dk/environment: Production
+    slack.kangalpatch.ozalp.dk/cluster-name: talos-prod
+spec:
+  # ---------------------------------------------------------------------------
+  # Target: what to roll out. At least one of talosVersion, kubernetesVersion or
+  # an enabled autoUpdate is required. talosVersion/kubernetesVersion are immutable;
+  # create a new PatchPlan to roll out another version.
+  # ---------------------------------------------------------------------------
+  target:
+    talosVersion: v1.12.1        # omit to leave Talos untouched and only upgrade Kubernetes
+    kubernetesVersion: v1.32.4   # omit to leave Kubernetes untouched; requires controlPlane before workers in strategy.order
+    allowTalosDowngrade: false   # default false; allow a talosVersion older than a node runs (rollback). Kubernetes never downgrades
+    source: factory              # default ghcr; factory (factory.talos.dev) or ghcr (ghcr.io/siderolabs/installer)
+    installer: nocloud           # required with source=factory, e.g. aws, azure, metal, nocloud
+    # 64-char hex schematic ID; with source=factory and omitted, each node keeps its current schematic
+    schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
+    secureBoot: false            # default false; only with source=factory
+
+    # Auto-update turns the plan into a template that creates a child PatchPlan per new Talos release.
+    # It cannot be combined with talosVersion, kubernetesVersion or allowTalosDowngrade, so it is
+    # commented out here. To use it, remove those three fields and uncomment this block.
+    # autoUpdate:
+    #   enabled: true
+    #   allow: patch             # default patch; patch (1.13.2 -> 1.13.5) or minor (1.12.x -> 1.13.x, never skipping one)
+    #   checkInterval: 1h        # default 1h (minimum 1m); how often to look for a new release
+    #   minReleaseAge: 72h       # default 0s; how old a release must be before it is used
+    #   approval:
+    #     slack:                 # requires the operator's Slack configuration, see config/slack
+    #       enabled: true
+    #       expireAfter: 72h     # optional; omitted = a pending approval never expires (expired = rejected)
+
+  # ---------------------------------------------------------------------------
+  # Node selection: the complete population of the plan. Groups only filter it.
+  # Omitted or empty selects every node.
+  # ---------------------------------------------------------------------------
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/os: linux
+    matchExpressions:
+      - key: example.com/skip-patching
+        operator: DoesNotExist
+
+  # ---------------------------------------------------------------------------
+  # Groups (max 32). The built-in "controlPlane" and "workers" groups need no
+  # selector (and may not have one); declare them only to change their settings.
+  # Custom groups require a selector. Every group setting below is optional.
+  # ---------------------------------------------------------------------------
+  groups:
+    controlPlane:
+      concurrency: 1             # default 1; nodes of this group patched at the same time
+      healthGate:                # overrides spec.healthGate field by field for this group
+        timeout: 15m
+    database:
+      selector:
+        matchLabels:
+          workload: database
+      concurrency: 1
+      healthChecks:              # evaluated in addition to spec.healthChecks before each node of this group
+        - description: postgres healthy
+          apiVersion: postgresql.cnpg.io/v1
+          kind: Cluster
+          namespace: databases
+          name: main-db
+          expr: "has(status.phase) && status.phase == 'Cluster in healthy state'"
+          stableFor: 1m
+      volumeDetach:              # overrides spec.volumeDetach field by field for this group
+        timeout: 10m
+        onTimeout: Fail
+      hooks:                     # run around this group only (same fields as spec.hooks)
+        pre:                     # once, right before the group's first node; failure stops the group
+          - name: snapshot
+            image: example/backup:1.0
+            args: ["snapshot", "main-db"]
+        post:                    # once the group finished, success or not
+          - name: verify
+            image: example/backup:1.0
+            args: ["verify", "main-db"]
+    workers:
+      concurrency: 3
+
+  # ---------------------------------------------------------------------------
+  # Strategy: groups run strictly in this order, each one finishing before the next.
+  # A node matching several groups is patched by the first listed. Nodes matching
+  # no listed group are not patched. Default [controlPlane, workers].
+  # ---------------------------------------------------------------------------
+  strategy:
+    order: [controlPlane, database, workers]
+
+  # ---------------------------------------------------------------------------
+  # Pacing and drain
+  # ---------------------------------------------------------------------------
+  delayBetweenNodes: 5m          # default 5m
+  respectPDBs: true              # default true; honour PodDisruptionBudgets while draining
+  evictUnmanagedPods: false      # default false; true deletes bare pods (no controller) for good during drain
+  drainTimeout: 5m               # default 5m
+  rebootTimeout: 10m             # default 10m; wait for the node to come back Ready
+  kubernetesUpgradeTimeout: 10m  # default 10m; wait for kubelet/static pods to report kubernetesVersion
+
+  # ---------------------------------------------------------------------------
+  # Failure handling and history
+  # ---------------------------------------------------------------------------
+  failurePolicy:
+    type: Halt                   # default Halt (plan Failed); Pause sets spec.paused so you can inspect and resume
+    maxFailures: 1               # default 1; failed nodes that trigger the policy (0 is treated as 1)
+  retention:
+    history: 168h                # default 168h; how long PatchJobs of a finished plan are kept
+
+  # ---------------------------------------------------------------------------
+  # Runtime control (usually toggled with kubectl patch, not set up front)
+  # ---------------------------------------------------------------------------
+  paused: false                  # default false; stop scheduling new nodes until set back to false
+  cancelled: false               # default false; stop for good (terminal Cancelled phase); running PatchJobs finish
+
+  # ---------------------------------------------------------------------------
+  # Talos API access
+  # ---------------------------------------------------------------------------
+  talosConfig:
+    endpoints:                   # optional; Talos API endpoints
+      - 192.168.1.250:50000
+    secretRef:                   # Secret with ca.crt, tls.crt and tls.key, see talos-secret-example.yaml
+      name: talos-credentials
+      namespace: kangal-patch
+
+  # ---------------------------------------------------------------------------
+  # Maintenance windows: nodes are only started inside an enabled window and never
+  # on an excluded date. Omit the whole block to patch at any time.
+  # ---------------------------------------------------------------------------
+  maintenance:
+    timeZone: Europe/Copenhagen  # default UTC; IANA name, daylight saving aware
+    excludeDates:                # YYYY-MM-DD
+      - "2026-12-24"
+      - "2026-12-31"
+    windows:
+      - days: [Monday, Tuesday, Wednesday, Thursday]   # omitted/empty = every day; short names (mon) and any/all work too
+        startTime: "01:00"       # HH:MM
+        endTime: "05:00"
+      - days: [Saturday]
+        startTime: "22:00"
+        endTime: "06:00"
+        disabled: true           # default false; temporarily switch this window off
+
+  # ---------------------------------------------------------------------------
+  # Health checks (max 32): CEL expressions that must all pass before every
+  # scheduling round. metadata, spec, status and object are bound as variables.
+  # Set exactly one of name or labelSelector.
+  # ---------------------------------------------------------------------------
+  healthChecks:
+    - description: ingress controller available
+      apiVersion: apps/v1
+      kind: Deployment
+      namespace: ingress-nginx
+      name: ingress-nginx-controller
+      expr: "status.availableReplicas == spec.replicas"
+    - description: critical deployments rolled out
+      apiVersion: apps/v1
+      kind: Deployment
+      namespace: production      # omit with labelSelector to search all namespaces
+      labelSelector:             # all matches must pass and at least one must exist
+        matchLabels:
+          tier: critical
+      expr: "status.readyReplicas == spec.replicas"
+      stableFor: 2m              # optional; must pass continuously this long
+    - description: storage not in maintenance
+      apiVersion: v1
+      kind: ConfigMap
+      namespace: storage
+      name: storage-state
+      expr: "object.data.mode == 'normal'"
+      skipAfterPreHooks: true    # default false; stop evaluating once a pre hook started (for checks a hook breaks on purpose)
+
+  # ---------------------------------------------------------------------------
+  # Built-in health gate every node must pass before drain and after reboot
+  # (node Ready, Talos running/ready, control plane Ready, etcd healthy).
+  # ---------------------------------------------------------------------------
+  healthGate:
+    etcd: true                   # default true; DANGEROUS to disable, emergencies only
+    timeout: 10m                 # default 10m; bounds every health wait
+
+  # ---------------------------------------------------------------------------
+  # Wait for VolumeAttachments to leave a drained node before upgrading it
+  # ---------------------------------------------------------------------------
+  volumeDetach:
+    enabled: true                # default true
+    timeout: 5m                  # default 5m
+    onTimeout: Fail              # default Fail (PatchJob fails); Continue upgrades anyway with a warning Event
+
+  # ---------------------------------------------------------------------------
+  # Pull the installer image onto nodes before they are cordoned (Talos targets only)
+  # ---------------------------------------------------------------------------
+  prePull:
+    enabled: true                # default true; false for air-gapped clusters or slow links
+    mode: all                    # default all (every node before the first); perGroup (each group right before it starts)
+    concurrency: 2               # default 2; nodes pulling at the same time
+    timeout: 10m                 # default 10m; then it counts as one failure and the node is upgraded without pre-pull
+
+  # ---------------------------------------------------------------------------
+  # Hooks (max 16 per list): containers run as Jobs in the operator namespace,
+  # one at a time, as non-root with a read-only root filesystem (/tmp writable).
+  # Pre hooks run before the first node is touched; post hooks after the plan
+  # completed, failed or was cancelled.
+  # ---------------------------------------------------------------------------
+  hooks:
+    pre:
+      - name: pause-ci           # lowercase DNS label, unique within the list
+        image: example/tool:1.0
+        command: ["sh", "-c"]
+        args: ["ci pause"]
+        serviceAccountName: hook-runner   # in the operator namespace; you create it and its RBAC
+        env:
+          - name: CLUSTER
+            value: talos-prod
+          - name: API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: ci-token
+                key: token
+        envFrom:
+          - secretRef:
+              name: ci-settings
+          - configMapRef:
+              name: ci-config
+        timeout: 10m             # default 10m
+        backoffLimit: 0          # default 0; pod retries within the timeout
+    post:
+      - name: resume-ci
+        image: example/tool:1.0
+        args: ["ci", "resume"]
