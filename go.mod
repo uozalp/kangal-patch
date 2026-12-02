@@ -6,9 +6,9 @@ require (
 	github.com/cosi-project/runtime v1.17.1
 	github.com/siderolabs/talos/pkg/machinery v1.14.6
 	github.com/slack-go/slack v0.36.0
-	k8s.io/api v0.37.2
-	k8s.io/apimachinery v0.37.2
-	k8s.io/client-go v0.37.2
+	k8s.io/api v0.37.3
+	k8s.io/apimachinery v0.37.3
+	k8s.io/client-go v0.37.3
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	sigs.k8s.io/controller-runtime v0.25.3
 )
