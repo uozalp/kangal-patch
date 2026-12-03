@@ -2,9 +2,16 @@ package talos
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +155,71 @@ func TestPullImage(t *testing.T) {
 				}
 			case err == nil || !strings.Contains(err.Error(), tt.wantErr):
 				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPermissionDenied(t *testing.T) {
+	denied := status.Error(codes.PermissionDenied, "not authorized")
+	if !PermissionDenied(denied) || !PermissionDenied(fmt.Errorf("upgrade: %w", denied)) {
+		t.Error("PermissionDenied should match plain and wrapped errors")
+	}
+	if PermissionDenied(status.Error(codes.Unavailable, "down")) {
+		t.Error("Unavailable is not a permission error")
+	}
+}
+
+func TestClientCertExpiry(t *testing.T) {
+	notAfter := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: notAfter}, &x509.Certificate{SerialNumber: big.NewInt(1)}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	for name, in := range map[string]string{"raw": string(pemData), "base64": base64.StdEncoding.EncodeToString(pemData)} {
+		got, err := (&Config{ClientCert: in}).ClientCertExpiry()
+		if err != nil || !got.Equal(notAfter) {
+			t.Errorf("%s: got %v, %v", name, got, err)
+		}
+	}
+}
+
+type fakeMachine struct {
+	machineapi.MachineServiceClient
+	err error
+	req *machineapi.ApplyConfigurationRequest
+}
+
+func (f *fakeMachine) ApplyConfiguration(_ context.Context, req *machineapi.ApplyConfigurationRequest, _ ...grpc.CallOption) (*machineapi.ApplyConfigurationResponse, error) {
+	f.req = req
+	return nil, f.err
+}
+
+func TestCheckAdminRole(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		denied bool
+	}{
+		"admin accepts the call":             {nil, false},
+		"empty config rejected is fine":      {status.Error(codes.InvalidArgument, "no config"), false},
+		"reader or operator is denied":       {status.Error(codes.PermissionDenied, "not authorized"), true},
+		"unreachable node is not a role gap": {status.Error(codes.Unavailable, "down"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeMachine{err: tc.err}
+			c := &Client{client: &client.Client{MachineClient: f}}
+			err := c.CheckAdminRole(context.Background(), "10.0.0.1")
+			if PermissionDenied(err) != tc.denied || (err != nil) != tc.denied {
+				t.Fatalf("err = %v, want denied=%v", err, tc.denied)
+			}
+			if !f.req.GetDryRun() || len(f.req.GetData()) != 0 {
+				t.Fatalf("probe must be an empty dry run, got %+v", f.req)
 			}
 		})
 	}

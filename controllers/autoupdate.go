@@ -73,6 +73,7 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 
 	if approvalOn(spec) {
 		if msg := r.slackUnavailable(); msg != "" {
+			logger.Info("auto-update is waiting on Slack approval, which cannot run", "reason", msg)
 			err := r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, msg, nil)
 			return ctrl.Result{RequeueAfter: interval}, err
 		}

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +44,32 @@ type Config struct {
 	CACert     string
 	ClientCert string
 	ClientKey  string
+
+	// AutoRenewed marks credentials that Talos reissues before they expire.
+	AutoRenewed bool
+}
+
+// ClientCertExpiry returns the NotAfter time of the first client certificate.
+func (c *Config) ClientCertExpiry() (time.Time, error) {
+	data, err := decodePEM(c.ClientCert)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to decode client cert: %w", err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return time.Time{}, errors.New("client cert contains no PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to parse client cert: %w", err)
+	}
+	return cert.NotAfter, nil
+}
+
+// PermissionDenied reports whether err is a Talos API authorization failure, meaning the
+// credentials are valid but their role does not allow the call.
+func PermissionDenied(err error) bool {
+	return status.Code(err) == codes.PermissionDenied
 }
 
 // NewClient creates a new Talos client
@@ -110,6 +137,27 @@ func (c *Client) CheckConnection(ctx context.Context) error {
 		return fmt.Errorf("failed to query Talos endpoint: %w", err)
 	}
 
+	return nil
+}
+
+// CheckAdminRole reports a PermissionDenied error when the credentials may not apply machine config,
+// which also covers the Talos upgrade call (both need os:admin). It sends an empty dry-run request,
+// so nothing is applied; any other outcome, including the config being rejected, means the role is fine.
+func (c *Client) CheckAdminRole(ctx context.Context, nodeName string) error {
+	if c.client == nil {
+		return fmt.Errorf("client not initialized")
+	}
+
+	ctx, cancel := nodeCtx(ctx, nodeName)
+	defer cancel()
+
+	_, err := c.client.ApplyConfiguration(ctx, &machineapi.ApplyConfigurationRequest{
+		Mode:   machineapi.ApplyConfigurationRequest_NO_REBOOT,
+		DryRun: true,
+	})
+	if PermissionDenied(err) {
+		return fmt.Errorf("node %s: %w", nodeName, err)
+	}
 	return nil
 }
 

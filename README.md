@@ -154,7 +154,58 @@ kubectl get crd patchplans.kangalpatch.ozalp.dk patchjobs.kangalpatch.ozalp.dk
 
 ## Usage
 
-### 1. Create the Talos credentials Secret
+### 1. Provide Talos credentials
+
+Pick one source. A plan without `talosConfig.secretRef` uses the in-cluster one.
+
+#### In-cluster (Talos API access from Kubernetes)
+
+Talos can issue credentials to a namespace through a `talos.dev` `ServiceAccount`, so no Secret has
+to be created by hand. Control plane nodes must allow the operator namespace and the role
+(this needs `machine.features.rbac: true`):
+
+```yaml
+# Talos v1.14 and above
+apiVersion: v1alpha1
+kind: KubeTalosAPIAccessConfig
+allowedRoles:
+  - os:admin
+allowedKubernetesNamespaces:
+  - kangal-patch
+```
+
+```yaml
+# Talos before v1.14: machine config patch
+machine:
+  features:
+    rbac: true
+    kubernetesTalosAPIAccess:
+      enabled: true
+      allowedRoles:
+        - os:admin
+      allowedKubernetesNamespaces:
+        - kangal-patch
+```
+
+```bash
+# Apply to every existing control plane node (patch.yaml holds the machine config patch above)
+talosctl -n <cp1>,<cp2>,<cp3> patch machineconfig --patch @patch.yaml
+```
+
+Then let the Helm chart request the credential. Talos creates the Secret `kangal-patch-talos` with a
+talosconfig under the key `config`:
+
+```bash
+helm upgrade --install kangal-patch ./helm/kangal-patch -n kangal-patch --set talos.serviceAccount.create=true
+```
+
+Without Helm, apply [config/samples/talos-serviceaccount.yaml](config/samples/talos-serviceaccount.yaml)
+in the operator namespace instead. The role must be `os:admin`: tested on Talos v1.14, `os:operator` and `os:reader` are denied the
+Talos upgrade call and reading the machine config (needed to patch Kubernetes components), and
+`os:operator` can only read nodes and pull images. Preflight fails with `TalosPermissionDenied` when
+the role is too weak.
+
+#### Secret created by hand
 
 The operator reads the Talos API credentials from a Secret in the operator namespace. Each key
 holds the PEM value, either raw (as stored by `kubectl create secret generic --from-file`) or
@@ -177,6 +228,19 @@ A manifest example is available in [config/samples/talos-secret-example.yaml](co
 > [!WARNING]
 > These credentials grant full administrative access to the Talos API. Restrict access to the
 > Secret with RBAC and consider an external secret manager.
+
+Reference it from the plan with `talosConfig.secretRef`. A Secret holding a talosconfig under the key
+`config` (like the in-cluster one) is accepted there too.
+
+#### Endpoints
+
+List several control plane endpoints in `talosConfig.endpoints` so rebooting one does not break the
+run; the Talos client fails over between them. If `endpoints` is omitted, the ones in the Secret's
+talosconfig are used; for the in-cluster credential that is the `talos.default` Service, which Talos
+keeps pointed at all control plane nodes, so no `endpoints` are needed there. Preflight warns about a single endpoint and, if the client certificate expires
+within `talosConfig.certExpiryWarningDays` (default 14, `0` disables), about that too. The in-cluster
+credential is exempt: Talos issues it for 6 hours and reissues it when less than an hour is left, and
+the operator reads the Secret on every connection.
 
 ### 2. Create a PatchPlan
 
@@ -431,7 +495,7 @@ Before the first `PatchJob` of a plan is created, the controller runs these chec
 - When `target.kubernetesVersion` is set, `strategy.order` schedules every control plane node before any worker (the order is never changed for you).
 - No other `InProgress` or `Paused` PatchPlan targets any of the same nodes (auto-update templates are ignored).
 - The Kubernetes API reports ready (`/readyz`).
-- The Talos credentials work against the configured endpoints, and every selected node answers on the Talos API.
+- The Talos credentials work against the configured endpoints and have the `os:admin` role (checked with an empty dry-run `ApplyConfiguration`, which changes nothing), and every selected node answers on the Talos API.
 - The Talos installer image exists in the registry for nodes that still need the upgrade.
 - The Talos/Kubernetes support matrix accepts the combination every node ends up with (the target
   versions, or the version a node keeps if only the other one changes). The current combination is reported.
@@ -871,7 +935,9 @@ built-in copy of this table. Talos versions newer than the built-in table are no
 | `prePull.concurrency` | int | Nodes pulling at the same time | `2` |
 | `prePull.timeout` | duration | How long a node may keep failing to pull before it counts as a failure | `10m` |
 | `hooks.pre` / `hooks.post` | []Hook | Jobs run before and after the rollout, see [Hooks](#hooks). Groups have their own `hooks` | `[]` |
-| `talosConfig` | object | Talos API endpoints and credentials Secret reference | Required |
+| `talosConfig.endpoints` | []string | Talos API endpoints; list several control plane nodes | Endpoints of the Secret's talosconfig |
+| `talosConfig.secretRef` | object | Secret in the operator namespace with the Talos credentials | The `kangal-patch-talos` Secret, see [Provide Talos credentials](#1-provide-talos-credentials) |
+| `talosConfig.certExpiryWarningDays` | int | Preflight warns when the client certificate expires within this many days, `0` disables; never for Talos-reissued credentials | `14` |
 
 ### Target spec
 
@@ -941,6 +1007,7 @@ Ready-to-apply manifests are in [config/samples](config/samples):
 | [auto-update-slack-approval.yaml](config/samples/auto-update-slack-approval.yaml) | Auto-update with approval in Slack |
 | [slack-secret-example.yaml](config/samples/slack-secret-example.yaml) | Slack tokens Secret |
 | [talos-secret-example.yaml](config/samples/talos-secret-example.yaml) | Talos credentials Secret |
+| [talos-serviceaccount.yaml](config/samples/talos-serviceaccount.yaml) | In-cluster Talos credentials via a `talos.dev` ServiceAccount |
 
 ## Troubleshooting
 

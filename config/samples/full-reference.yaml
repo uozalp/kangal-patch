@@ -124,11 +124,12 @@ spec:
   # Talos API access
   # ---------------------------------------------------------------------------
   talosConfig:
-    endpoints:                   # optional; Talos API endpoints
+    endpoints:                   # optional; defaults to the endpoints of the Secret's talosconfig
       - 192.168.1.250:50000
-    secretRef:                   # Secret with ca.crt, tls.crt and tls.key, see talos-secret-example.yaml
-      name: talos-credentials
+    secretRef:                   # optional; Secret with ca.crt, tls.crt and tls.key (talos-secret-example.yaml)
+      name: talos-credentials    # or a talosconfig under "config". Omit to use kangal-patch-talos (talos-serviceaccount.yaml)
       namespace: kangal-patch
+    certExpiryWarningDays: 14    # default 14; 0 disables. Not applied to Talos-reissued credentials
 
   # ---------------------------------------------------------------------------
   # Maintenance windows: nodes are only started inside an enabled window and never

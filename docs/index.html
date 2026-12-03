@@ -527,8 +527,9 @@ kubectl get crd patchplans.kangalpatch.ozalp.dk patchjobs.kangalpatch.ozalp.dk</
         </div>
       </li>
       <li>
-        <h3>Create the Talos credentials Secret</h3>
-        <p>The operator reads the Talos API credentials from a Secret in its own namespace. Values can be raw PEM or base64-encoded, as in a <code>talosconfig</code> file.</p>
+        <h3>Provide Talos credentials</h3>
+        <p><strong>In-cluster:</strong> let Talos issue and renew the credentials. Allow the operator namespace on the control planes (<code>KubeTalosAPIAccessConfig</code> on Talos v1.14+, <code>machine.features.kubernetesTalosAPIAccess</code> before), then install the chart with <code>--set talos.serviceAccount.create=true</code>. Plans without <code>talosConfig.secretRef</code> use the generated <code>kangal-patch-talos</code> Secret. See the README for the machine config.</p>
+        <p><strong>Or by hand:</strong> the operator reads the Talos API credentials from a Secret in its own namespace. Values can be raw PEM or base64-encoded, as in a <code>talosconfig</code> file.</p>
         <div class="code has-copy">
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="bash">CA_CERT=$(base64 -w0 &lt; /path/to/ca.crt)
