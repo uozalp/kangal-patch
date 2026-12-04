@@ -81,15 +81,13 @@ func isExcludedDate(excludeDates []string, now time.Time) bool {
 // isInWindow checks if the given time is within the maintenance window.
 // The window is evaluated in the location of now.
 func isInWindow(window v1alpha1.MaintenanceWindow, now time.Time) (bool, error) {
-	nowInTZ := now
-
 	// Parse start and end times
-	startTime, err := parseTimeOfDay(window.StartTime, nowInTZ)
+	startTime, err := parseTimeOfDay(window.StartTime, now)
 	if err != nil {
 		return false, fmt.Errorf("invalid start time: %w", err)
 	}
 
-	endTime, err := parseTimeOfDay(window.EndTime, nowInTZ)
+	endTime, err := parseTimeOfDay(window.EndTime, now)
 	if err != nil {
 		return false, fmt.Errorf("invalid end time: %w", err)
 	}
@@ -99,13 +97,13 @@ func isInWindow(window v1alpha1.MaintenanceWindow, now time.Time) (bool, error) 
 	if endTime.Before(startTime) {
 		// Window spans midnight (e.g., 22:00 - 02:00): the listed day owns the evening part,
 		// the previous day's entry owns the after-midnight part.
-		evening := !nowInTZ.Before(startTime) && isDayMatch(window.Days, nowInTZ)
-		morning := nowInTZ.Before(endTime) && isDayMatch(window.Days, nowInTZ.AddDate(0, 0, -1))
+		evening := !now.Before(startTime) && isDayMatch(window.Days, now)
+		morning := now.Before(endTime) && isDayMatch(window.Days, now.AddDate(0, 0, -1))
 		return evening || morning, nil
 	}
 
 	// Normal case
-	return !nowInTZ.Before(startTime) && nowInTZ.Before(endTime) && isDayMatch(window.Days, nowInTZ), nil
+	return !now.Before(startTime) && now.Before(endTime) && isDayMatch(window.Days, now), nil
 }
 
 // isDayMatch checks if the current day matches the window's day specification
@@ -144,16 +142,11 @@ func isDayMatch(days []string, now time.Time) bool {
 // parseTimeOfDay parses a time string in HH:MM format and returns a time.Time
 // with the date set to the given reference date
 func parseTimeOfDay(timeStr string, referenceDate time.Time) (time.Time, error) {
-	parts := strings.Split(timeStr, ":")
-	if len(parts) != 2 {
-		return time.Time{}, fmt.Errorf("invalid time format: %s", timeStr)
-	}
-
-	var hour, minute int
-	_, err := fmt.Sscanf(timeStr, "%d:%d", &hour, &minute)
+	parsed, err := time.Parse("15:04", timeStr)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to parse time: %w", err)
+		return time.Time{}, fmt.Errorf("invalid time %q: %w", timeStr, err)
 	}
+	hour, minute := parsed.Hour(), parsed.Minute()
 
 	y, m, d := referenceDate.Date()
 	loc := referenceDate.Location()

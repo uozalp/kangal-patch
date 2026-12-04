@@ -23,16 +23,8 @@ func GetNodeInternalIP(node *corev1.Node) (string, error) {
 
 // IsControlPlane checks if a node is a control plane node
 func IsControlPlane(node *corev1.Node) bool {
-	labels := node.GetLabels()
-	if labels == nil {
-		return false
-	}
-
-	if _, ok := labels["node-role.kubernetes.io/control-plane"]; ok {
-		return true
-	}
-
-	return false
+	_, ok := node.Labels["node-role.kubernetes.io/control-plane"]
+	return ok
 }
 
 // IsReady reports whether the node's Ready condition is True.
