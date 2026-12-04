@@ -1,8 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-namespace: kangal-patch
-
+# No namespace transformer: resources set their own namespace, and the events Role must stay in default.
 resources:
 - namespace.yaml
 - manager.yaml

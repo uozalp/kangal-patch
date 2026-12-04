@@ -47,6 +47,11 @@ runs preflight checks, and rolls the change out group by group.
 - **Rollout groups and ordering** to patch databases, GPU nodes, workers and control plane in the order you choose
 - **Safe draining** with PodDisruptionBudget enforcement
 - **Preflight checks** that block a rollout before any node is touched
+- **Health gate** before drain and after reboot: Node and Talos ready, etcd membership complete, control plane one at a time
+- **Custom health checks** in CEL that hold the rollout until anything in the cluster is healthy
+- **Volume detach wait** after drain, so no PersistentVolume is still attached when a node reboots
+- **Image pre-pull** of the installer image before any node is cordoned
+- **Pre and post hooks** that run your Jobs around the rollout and around each group (backups, pausing CI)
 - **Failure budgets** that halt or pause the rollout when a threshold is reached
 - **Maintenance windows** with date exclusions
 - **Auto-update** that follows upstream Talos releases, with a minimum release age, optionally approved in Slack
@@ -77,10 +82,11 @@ PatchPlan
 1. The operator selects the nodes named by `nodeSelector` and assigns each to the first matching
    group in `strategy.order`.
 2. Preflight checks run once. Nothing is scheduled until they all pass.
-3. For each node: cordon and drain → Talos upgrade → reboot → verify (and, if requested, patch
-   the Kubernetes components and validate them).
-4. Per-group concurrency, timing and failure settings are enforced throughout.
-5. If failures exceed the threshold, the plan halts or pauses according to `failurePolicy`.
+3. The installer image is pre-pulled onto the nodes.
+4. For each node: cordon and drain → wait for volumes to detach → Talos upgrade → reboot → verify
+   (and, if requested, patch the Kubernetes components and validate them).
+5. Per-group concurrency, timing and failure settings are enforced throughout.
+6. If failures exceed the threshold, the plan halts or pauses according to `failurePolicy`.
 
 #### PatchPlan phases
 
@@ -88,6 +94,8 @@ PatchPlan
 |-------|---------|
 | `Pending` | Created, waiting to start |
 | `Preflighting` | Running preflight checks |
+| `PrePulling` | Pulling the installer image onto the nodes, see [Image pre-pull](#image-pre-pull) |
+| `PreHooks` | Running the plan's pre hooks, see [Hooks](#hooks) |
 | `InProgress` | Nodes are being patched |
 | `Paused` | Paused by `spec.paused` or by the `Pause` failure policy |
 | `Cancelled` | Scheduling stopped by `spec.cancelled`. Not requeued; setting `cancelled` back to `false` resumes the plan |
@@ -97,8 +105,11 @@ PatchPlan
 
 #### PatchJob phases
 
-`Pending` → `Draining` → `Upgrading` → `Rebooting` → `UpgradingKubernetes` → `ValidatingKubernetes` → `Completed` (or `Failed`).
-Kubernetes phases only apply when `target.kubernetesVersion` is set.
+`HealthGate` → `Pending` → `Draining` → (`WaitingForVolumeDetach`) → `Upgrading` → `Rebooting` → `PostRebootHealth` → `UpgradingKubernetes` → `ValidatingKubernetes` → `Completed` (or `Failed`).
+Kubernetes phases only apply when `target.kubernetesVersion` is set; a Kubernetes-only upgrade
+starts at `UpgradingKubernetes`. See [Health gate](#health-gate) for the two health phases and
+[Volume detach](#volume-detach) for `WaitingForVolumeDetach`, which only appears when the drained
+node still has volumes attached.
 
 ## Quick Start
 
@@ -143,7 +154,58 @@ kubectl get crd patchplans.kangalpatch.ozalp.dk patchjobs.kangalpatch.ozalp.dk
 
 ## Usage
 
-### 1. Create the Talos credentials Secret
+### 1. Provide Talos credentials
+
+Pick one source. A plan without `talosConfig.secretRef` uses the in-cluster one.
+
+#### In-cluster (Talos API access from Kubernetes)
+
+Talos can issue credentials to a namespace through a `talos.dev` `ServiceAccount`, so no Secret has
+to be created by hand. Control plane nodes must allow the operator namespace and the role
+(this needs `machine.features.rbac: true`):
+
+```yaml
+# Talos v1.14 and above
+apiVersion: v1alpha1
+kind: KubeTalosAPIAccessConfig
+allowedRoles:
+  - os:admin
+allowedKubernetesNamespaces:
+  - kangal-patch
+```
+
+```yaml
+# Talos before v1.14: machine config patch
+machine:
+  features:
+    rbac: true
+    kubernetesTalosAPIAccess:
+      enabled: true
+      allowedRoles:
+        - os:admin
+      allowedKubernetesNamespaces:
+        - kangal-patch
+```
+
+```bash
+# Apply to every existing control plane node (patch.yaml holds the machine config patch above)
+talosctl -n <cp1>,<cp2>,<cp3> patch machineconfig --patch @patch.yaml
+```
+
+Then let the Helm chart request the credential. Talos creates the Secret `kangal-patch-talos` with a
+talosconfig under the key `config`:
+
+```bash
+helm upgrade --install kangal-patch ./helm/kangal-patch -n kangal-patch --set talos.serviceAccount.create=true
+```
+
+Without Helm, apply [config/samples/talos-serviceaccount.yaml](config/samples/talos-serviceaccount.yaml)
+in the operator namespace instead. The role must be `os:admin`: tested on Talos v1.14, `os:operator` and `os:reader` are denied the
+Talos upgrade call and reading the machine config (needed to patch Kubernetes components), and
+`os:operator` can only read nodes and pull images. Preflight fails with `TalosPermissionDenied` when
+the role is too weak.
+
+#### Secret created by hand
 
 The operator reads the Talos API credentials from a Secret in the operator namespace. Each key
 holds the PEM value, either raw (as stored by `kubectl create secret generic --from-file`) or
@@ -166,6 +228,19 @@ A manifest example is available in [config/samples/talos-secret-example.yaml](co
 > [!WARNING]
 > These credentials grant full administrative access to the Talos API. Restrict access to the
 > Secret with RBAC and consider an external secret manager.
+
+Reference it from the plan with `talosConfig.secretRef`. A Secret holding a talosconfig under the key
+`config` (like the in-cluster one) is accepted there too.
+
+#### Endpoints
+
+List several control plane endpoints in `talosConfig.endpoints` so rebooting one does not break the
+run; the Talos client fails over between them. If `endpoints` is omitted, the ones in the Secret's
+talosconfig are used; for the in-cluster credential that is the `talos.default` Service, which Talos
+keeps pointed at all control plane nodes, so no `endpoints` are needed there. Preflight warns about a single endpoint and, if the client certificate expires
+within `talosConfig.certExpiryWarningDays` (default 14, `0` disables), about that too. The in-cluster
+credential is exempt: Talos issues it for 6 hours and reissues it when less than an hour is left, and
+the operator reads the Secret on every connection.
 
 ### 2. Create a PatchPlan
 
@@ -420,7 +495,7 @@ Before the first `PatchJob` of a plan is created, the controller runs these chec
 - When `target.kubernetesVersion` is set, `strategy.order` schedules every control plane node before any worker (the order is never changed for you).
 - No other `InProgress` or `Paused` PatchPlan targets any of the same nodes (auto-update templates are ignored).
 - The Kubernetes API reports ready (`/readyz`).
-- The Talos credentials work against the configured endpoints, and every selected node answers on the Talos API.
+- The Talos credentials work against the configured endpoints and have the `os:admin` role (checked with an empty dry-run `ApplyConfiguration`, which changes nothing), and every selected node answers on the Talos API.
 - The Talos installer image exists in the registry for nodes that still need the upgrade.
 - The Talos/Kubernetes support matrix accepts the combination every node ends up with (the target
   versions, or the version a node keeps if only the other one changes). The current combination is reported.
@@ -437,6 +512,230 @@ not repeated once `PatchJobs` exist.
 ```bash
 kubectl get patchplan simple-upgrade -o jsonpath='{.status.conditions}' | jq
 ```
+
+### Health checks
+
+Health checks gate the rollout on anything in the cluster: a database operator, storage, ingress,
+GitOps objects. Before each scheduling round the plan-wide `healthChecks` and those of the group
+about to be scheduled are evaluated; no node is started until all of them pass. They are also
+evaluated after each node's reboot, in the [health gate](#health-gate).
+
+```yaml
+spec:
+  healthChecks:                  # plan-wide
+    - description: postgres healthy
+      apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      namespace: databases
+      name: main-db
+      expr: "has(status.phase) && status.phase == 'Cluster in healthy state'"
+      stableFor: 2m
+  groups:
+    workers:
+      healthChecks:              # only while scheduling workers
+        - description: critical deployments rolled out
+          apiVersion: apps/v1
+          kind: Deployment
+          namespace: production
+          labelSelector: {matchLabels: {tier: critical}}
+          expr: "status.readyReplicas == spec.replicas"
+      healthGate:
+        timeout: 30m             # how long workers may wait for their checks
+```
+
+- Set exactly one of `name` (a single object) or `labelSelector` (all matching objects must pass and
+  at least one must exist). Omit `namespace` for cluster-scoped kinds or to select across namespaces.
+- `expr` is [CEL](https://cel.dev) returning a bool. The variables `metadata`, `spec` and `status`
+  hold those fields of the object (an empty map when missing, so `has(status.x)` works) and
+  `object` holds the whole object.
+- Expressions are compiled in preflight; a compile error fails the plan with reason `InvalidHealthCheck`.
+- An object that is missing, an API error or an evaluation error (such as a missing field) counts
+  as failing, never as passing.
+- `stableFor` requires the check to pass continuously for that long.
+- `skipAfterPreHooks` stops evaluating the check once a pre hook has started, see [Hooks](#hooks).
+- A failing check holds the run: the message starts with `HealthChecking:` and the checks are
+  re-evaluated with backoff from 15s up to 5m. Each time checks keep failing longer than the
+  group's [`healthGate.timeout`](#health-gate) (default `10m`), it counts as one failure towards
+  `failurePolicy.maxFailures` (`status.healthCheckFailures`) and the wait starts over. The plan
+  message reports these as "health check timeout(s)", separate from failed nodes.
+- Results are in `status.healthChecks`; Events `HealthChecksFailed` and `HealthChecksPassed` are
+  recorded in the `default` namespace.
+- The operator needs `get` and `list` on every kind you check. Add them with the Helm value
+  `rbac.extraRules` (or a ClusterRole bound to the operator's ServiceAccount):
+
+```yaml
+rbac:
+  extraRules:
+    - apiGroups: ["postgresql.cnpg.io"]
+      resources: ["clusters"]
+      verbs: ["get", "list"]
+```
+
+### Health gate
+
+Every node that gets a Talos upgrade passes a built-in health gate twice: in phase `HealthGate`
+before it is drained, and in phase `PostRebootHealth` after it rebooted and was uncordoned. The
+gate requires:
+
+- The node is `Ready`, and every control plane node in the cluster is `Ready`.
+- Talos reports the node in stage `running` and ready.
+- For control plane nodes: etcd answers on every control plane node with a known leader, no errors
+  and no learners, and has exactly one voting member per control plane node.
+- After the reboot only: the plan's and the node's group [health checks](#health-checks) pass
+  (`stableFor` is applied by the scheduler before the next node, not here).
+
+While the gate fails the job waits, re-checking every 30s and backing off to 5m. Its message, and
+the plan's message, name the failing check. Events `HealthGateFailing` and `HealthGatePassed` are
+recorded on the PatchJob. Once `healthGate.timeout` (default `10m`, counted from entering the
+phase) passes, the job fails and counts towards `failurePolicy`.
+
+`healthGate.timeout` is the one limit for every health wait: the [health checks](#health-checks)
+before a node is scheduled, `HealthGate` before drain and `PostRebootHealth` after reboot. It must
+be greater than `0`.
+
+```yaml
+spec:
+  healthGate:
+    timeout: 15m
+  groups:
+    controlPlane:
+      healthGate:
+        timeout: 20m       # group fields override the plan's
+```
+
+`healthGate.etcd: false` skips the etcd check. **This is dangerous**: a control plane node can then
+be taken down while etcd has already lost a member, which loses quorum and the Kubernetes API. Use
+it only in emergencies, for example to recover a cluster whose etcd is permanently degraded.
+
+Control plane nodes are always patched one at a time across the whole cluster, regardless of group
+`concurrency` and even across different PatchPlans. If the cluster has exactly two control plane
+nodes, preflight warns that etcd loses quorum while one of them reboots.
+
+### Volume detach
+
+After the drain and before the Talos upgrade, a node waits until no `storage.k8s.io/v1`
+`VolumeAttachment` points at it any more, so a CSI volume is never still attached to a node that
+reboots (stale attachments, multi-attach errors on the node the pod moved to). A node without
+attachments goes straight to `Upgrading`; one with attachments waits in phase
+`WaitingForVolumeDetach`, its message listing the remaining attachments. Single-node clusters
+never wait, since the pods had nowhere to go.
+
+Once `volumeDetach.timeout` (default `5m`) passes, `onTimeout: Fail` (default) fails the PatchJob,
+releases the cordon and counts towards `failurePolicy`; `onTimeout: Continue` upgrades anyway and
+records a warning Event. Use `Continue` for attachments that never detach on drain, for example
+volumes used by DaemonSet pods.
+
+`onTimeout: ContinueIfOrphaned` is the safer middle: at the timeout it checks the pods still on the
+node (DaemonSet, static and terminating pods). If none of them mounts a remaining volume, the
+attachments are orphaned, for example a stale attachment of a deleted PVC, and the node is upgraded
+anyway with a warning Event, since the reboot clears them. If a pod on the node still uses one, the
+PatchJob fails like `Fail`, naming the attachment and PVC. An attachment whose PV is gone or unbound
+counts as orphaned. Events: `VolumeDetachWaiting`, `VolumeDetachTimeout`.
+
+```yaml
+spec:
+  volumeDetach:
+    timeout: 5m
+  groups:
+    database:
+      selector: {matchLabels: {workload: database}}
+      volumeDetach:
+        timeout: 10m       # group fields override the plan's
+    gpu:
+      selector: {matchLabels: {gpu: "true"}}
+      volumeDetach:
+        enabled: false
+```
+
+Needs `get`, `list` and `watch` on `volumeattachments.storage.k8s.io`, and `get` on
+`persistentvolumes` for `ContinueIfOrphaned`, included in the Helm chart
+and `config/rbac`.
+
+### Image pre-pull
+
+Before the first node is cordoned, the operator pulls each node's installer image onto that node
+through the Talos image API (Talos 1.13 and newer), into the `system` containerd namespace the
+upgrade reads from. Registry, schematic or tag problems then show up before any node is touched,
+and the cordoned window no longer includes the download. The image is resolved exactly like the
+upgrade does (`source`, `schematicID` or the node's current schematic, `secureBoot`).
+
+The plan is in phase `PrePulling` while it waits, its message counting the nodes done and the
+last error of each node waiting for a retry. A pull without progress for 90s is aborted and
+retried with backoff (1m doubling to 5m). A node failing for longer than `prePull.timeout`
+(default `10m`) is given up: it counts towards `failurePolicy` and is later upgraded without a
+pre-pulled image. Nodes already at the target and nodes on Talos older than 1.13 are skipped with
+an Event. Results are kept in `status.prePulledNodes` by node and UID, so a node that joins later or
+is recreated is pulled before its turn; a pull interrupted by an operator restart starts again.
+
+```yaml
+spec:
+  prePull:
+    enabled: true          # default true; set false for air-gapped clusters or slow links
+    mode: all              # default all: every node before the first one; perGroup: each group right before it starts
+    concurrency: 2         # default 2; nodes downloading at the same time (not how many are upgraded at once)
+    timeout: 10m           # default 10m; how long a node may keep failing before it counts as a failure
+```
+
+Events: `PrePullStarted`, `PrePullSkipped`, `PrePullFailed`, `PrePullCompleted`. No extra Kubernetes
+RBAC; the Talos credentials must allow the image pull (`os:operator` or higher).
+
+### Hooks
+
+Hooks run your own containers as Kubernetes Jobs in the operator namespace, for example to take a
+backup or pause other automation while nodes are patched. Plan hooks run around the whole rollout,
+group hooks around one group. Each list runs in order, one hook at a time.
+
+```yaml
+spec:
+  hooks:
+    pre:                                 # after preflight, pre-pull and the first health check round, before any node is touched
+      - name: pause-ci
+        image: example/tool:1.0
+        command: ["sh", "-c"]
+        args: ["ci pause"]
+        serviceAccountName: hook-runner  # in the operator namespace; you create it and its RBAC
+        envFrom:
+          - secretRef: {name: ci-token}
+        timeout: 10m                     # default 10m; the Job fails after it (activeDeadlineSeconds)
+        backoffLimit: 0                  # default 0; pod retries within the timeout
+    post:
+      - name: resume-ci
+        image: example/tool:1.0
+        args: ["ci", "resume"]
+  groups:
+    database:
+      selector: {matchLabels: {workload: database}}
+      hooks:
+        pre:  [{name: snapshot, image: example/backup:1.0}]   # once, right before the group's first node
+        post: [{name: verify, image: example/backup:1.0}]     # once the group finished, success or not
+```
+
+| Hook | Runs | On failure |
+|------|------|------------|
+| plan `pre` | once, before the first node is scheduled (phase `PreHooks`) | the plan is `Failed`, no node is touched, later pre hooks are skipped; post hooks still run |
+| group `pre` | once, when the group is about to start, after earlier groups and their post hooks finished | the group is stopped (its nodes are never patched) and it counts once towards `failurePolicy`; other groups continue unless the policy halts or pauses the plan |
+| group `post` | once the group finished or was stopped, before the next group starts; on a terminal plan for every group that started | recorded, the next post hook still runs; the outcome does not change |
+| plan `post` | once the plan is `Completed`, `Failed` or `Cancelled`, if a plan pre hook ran or a node was scheduled | recorded, the outcome does not change |
+
+Every hook started is recorded in `status.hooks` with its Job, phase and message, so a hook is never
+run twice, also not after an operator restart. Pre hooks still running when the plan is cancelled
+are awaited before the post hooks start. Pausing the plan never runs post hooks. Group post hooks
+and the next group wait for the maintenance window; post hooks of a finished plan do not. Finished
+hook Jobs are kept for `retention.history` (`ttlSecondsAfterFinished`) and deleted with the plan.
+
+A health check with `skipAfterPreHooks: true` is only evaluated until a pre hook of the plan or of
+the group being scheduled has started, for checks a hook breaks on purpose (a maintenance flag on a
+storage system). It is skipped in later scheduling rounds and after reboots.
+
+Hook containers run as user and group `65532` with a read-only root filesystem (a writable `/tmp`
+is mounted), all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp
+profile, which satisfies the `restricted` Pod Security Standard.
+
+> **Security:** creating a PatchPlan with hooks means running any container with any ServiceAccount
+> of the operator namespace. Only let trusted users create or edit PatchPlans.
+
+Events: `HookStarted`, `HookSucceeded`, `HookFailed`. RBAC: `get`, `list`, `watch` and `create` on
+`batch` Jobs in the operator namespace.
 
 ### Auto-update
 
@@ -619,7 +918,7 @@ built-in copy of this table. Talos versions newer than the built-in table are no
 |-------|------|-------------|---------|
 | `target` | object | Target Talos and/or Kubernetes version, see [Target spec](#target-spec) | Required |
 | `nodeSelector` | LabelSelector | Complete population of nodes the plan may patch | all nodes |
-| `groups` | map | Rollout groups with `selector` (label selector) and `concurrency` (min 1, default 1). `workers` and `controlPlane` are built in | `{}` |
+| `groups` | map | Rollout groups with `selector` (label selector), `concurrency` (min 1, default 1), `healthChecks`, `healthGate`, `volumeDetach` and `hooks`. `workers` and `controlPlane` are built in | `{}` |
 | `strategy.order` | []string | Group evaluation and rollout order | `[controlPlane, workers]` |
 | `failurePolicy.type` | string | `Halt` or `Pause` | `Halt` |
 | `failurePolicy.maxFailures` | int | Failed nodes the policy reacts to | `1` |
@@ -633,7 +932,20 @@ built-in copy of this table. Talos versions newer than the built-in table are no
 | `paused` | bool | Pause the plan | `false` |
 | `cancelled` | bool | Stop scheduling new nodes (`Cancelled` phase); setting it back to `false` resumes | `false` |
 | `maintenance` | object | Maintenance window configuration | `nil` |
-| `talosConfig` | object | Talos API endpoints and credentials Secret reference | Required |
+| `healthChecks` | []HealthCheck | CEL checks that must pass before each scheduling round, see [Health checks](#health-checks) | `[]` |
+| `healthGate.etcd` | bool | Check etcd membership for control plane nodes. Dangerous to disable, see [Health gate](#health-gate). Overridable per group | `true` |
+| `healthGate.timeout` | duration | Longest any health wait may last: health checks before scheduling (then counted as a failure), `HealthGate` or `PostRebootHealth` (then the PatchJob fails). Overridable per group | `10m` |
+| `volumeDetach.enabled` | bool | Wait for the node's VolumeAttachments to go after the drain, see [Volume detach](#volume-detach). Overridable per group | `true` |
+| `volumeDetach.timeout` | duration | Longest a drained node waits for its volumes. Overridable per group | `5m` |
+| `volumeDetach.onTimeout` | string | `Fail` the PatchJob, `Continue` with a warning, or `ContinueIfOrphaned` (continue only if no pod on the node uses the remaining volumes, else fail). Overridable per group | `Fail` |
+| `prePull.enabled` | bool | Pull the installer image onto the nodes before cordoning, see [Image pre-pull](#image-pre-pull) | `true` |
+| `prePull.mode` | string | `all` or `perGroup` | `all` |
+| `prePull.concurrency` | int | Nodes pulling at the same time | `2` |
+| `prePull.timeout` | duration | How long a node may keep failing to pull before it counts as a failure | `10m` |
+| `hooks.pre` / `hooks.post` | []Hook | Jobs run before and after the rollout, see [Hooks](#hooks). Groups have their own `hooks` | `[]` |
+| `talosConfig.endpoints` | []string | Talos API endpoints; list several control plane nodes | Endpoints of the Secret's talosconfig |
+| `talosConfig.secretRef` | object | Secret in the operator namespace with the Talos credentials | The `kangal-patch-talos` Secret, see [Provide Talos credentials](#1-provide-talos-credentials) |
+| `talosConfig.certExpiryWarningDays` | int | Preflight warns when the client certificate expires within this many days, `0` disables; never for Talos-reissued credentials | `14` |
 
 ### Target spec
 
@@ -694,6 +1006,7 @@ Ready-to-apply manifests are in [config/samples](config/samples):
 
 | Sample | Purpose |
 |--------|---------|
+| [full-reference.yaml](config/samples/full-reference.yaml) | Every PatchPlan option in one file, with defaults explained |
 | [simple-upgrade.yaml](config/samples/simple-upgrade.yaml) | Control plane first, then workers |
 | [controlplane-only.yaml](config/samples/controlplane-only.yaml) | Patch only the control plane |
 | [custom-groups.yaml](config/samples/custom-groups.yaml) | Custom rollout groups with a defined order |
@@ -702,6 +1015,7 @@ Ready-to-apply manifests are in [config/samples](config/samples):
 | [auto-update-slack-approval.yaml](config/samples/auto-update-slack-approval.yaml) | Auto-update with approval in Slack |
 | [slack-secret-example.yaml](config/samples/slack-secret-example.yaml) | Slack tokens Secret |
 | [talos-secret-example.yaml](config/samples/talos-secret-example.yaml) | Talos credentials Secret |
+| [talos-serviceaccount.yaml](config/samples/talos-serviceaccount.yaml) | In-cluster Talos credentials via a `talos.dev` ServiceAccount |
 
 ## Troubleshooting
 
@@ -738,6 +1052,10 @@ failed `PatchJob` to have its node retried, then resume the plan.
 - The current time may be outside the configured maintenance windows, or on an excluded date.
 - The group's `concurrency` slots may all be in use (see the Lease query above).
 - `delayBetweenNodes` has not yet elapsed since the last scheduling round.
+- A health check is failing: the message starts with `HealthChecking:`; see `status.healthChecks`.
+- A node waits in `HealthGate` or `PostRebootHealth`: its PatchJob message names the failing check.
+- Another control plane node, possibly of another PatchPlan, is still being patched.
+- The plan is `PrePulling`: the message names the nodes still pulling and their last error; see `status.prePulledNodes`.
 
 ### Operator logs
 

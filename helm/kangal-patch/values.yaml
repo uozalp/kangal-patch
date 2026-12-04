@@ -74,6 +74,11 @@ controllerManager:
 rbac:
   # Specifies whether RBAC resources should be created
   create: true
+  # Extra ClusterRole rules, e.g. get/list on the kinds used by PatchPlan healthChecks:
+  #   - apiGroups: ["postgresql.cnpg.io"]
+  #     resources: ["clusters"]
+  #     verbs: ["get", "list"]
+  extraRules: []
 
 # Slack approval of auto-update releases (see the README). Disabled unless channelID is set.
 slack:
@@ -84,3 +89,13 @@ slack:
   approvers: []
   # Approvals needed; at most the number of approvers
   requiredApprovals: 1
+
+# In-cluster Talos API access (requires Talos kubernetesTalosAPIAccess to allow this release's namespace,
+# see the README). PatchPlans without talosConfig.secretRef use the Secret Talos generates for it.
+talos:
+  serviceAccount:
+    # Creates the talos.dev ServiceAccount; needs its CRD, which Talos installs once the feature is enabled
+    create: false
+    # os:admin is required: os:operator cannot upgrade Talos or read the machine config (tested on Talos v1.14)
+    roles:
+      - os:admin

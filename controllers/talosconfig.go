@@ -9,6 +9,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	clientconfig "github.com/siderolabs/talos/pkg/machinery/client/config"
+	"github.com/siderolabs/talos/pkg/machinery/constants"
+
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 	"github.com/uozalp/kangal-patch/internal/talos"
 )
@@ -32,13 +35,16 @@ func openTalos(ctx context.Context, reader client.Reader, operatorNamespace stri
 	}, nil
 }
 
+// defaultTalosSecretName is the Secret Talos generates for the Helm chart's talos.dev ServiceAccount.
+const defaultTalosSecretName = "kangal-patch-talos"
+
 // resolveTalosConfig returns the PatchPlan's Talos connection config, loading the certificates
-// from the referenced Secret, which must live in the operator namespace.
+// from the referenced Secret (default: the Talos-generated one), which must live in the operator namespace.
 func resolveTalosConfig(ctx context.Context, reader client.Reader, operatorNamespace string, patchPlan *patchv1alpha1.PatchPlan) (*talos.Config, error) {
 	talosConfig := &patchPlan.Spec.TalosConfig
 	secretRef := talosConfig.SecretRef
 	if secretRef == nil {
-		return nil, fmt.Errorf("talosConfig.secretRef must be specified")
+		secretRef = &patchv1alpha1.SecretReference{Name: defaultTalosSecretName, Namespace: operatorNamespace}
 	}
 	if secretRef.Namespace == "" {
 		return nil, fmt.Errorf("secretRef.namespace must be specified")
@@ -57,11 +63,20 @@ func resolveTalosConfig(ctx context.Context, reader client.Reader, operatorNames
 		return nil, fmt.Errorf("failed to get secret %s/%s: %w", secretRef.Namespace, secretRef.Name, err)
 	}
 
+	if raw, ok := secret.Data[constants.TalosconfigFilename]; ok {
+		cfg, err := talosConfigFromTalosconfig(raw, talosConfig.Endpoints)
+		if err != nil {
+			return nil, err
+		}
+		cfg.AutoRenewed = isTalosServiceAccountSecret(&secret)
+		return cfg, nil
+	}
+
 	// Validate required keys
 	requiredKeys := []string{"ca.crt", "tls.crt", "tls.key"}
 	for _, key := range requiredKeys {
 		if _, ok := secret.Data[key]; !ok {
-			return nil, fmt.Errorf("secret %s/%s missing required key: %s", secretRef.Namespace, secretRef.Name, key)
+			return nil, fmt.Errorf("secret %s/%s missing required key: %s (or a talosconfig under the key %q)", secretRef.Namespace, secretRef.Name, key, constants.TalosconfigFilename)
 		}
 	}
 
@@ -71,4 +86,32 @@ func resolveTalosConfig(ctx context.Context, reader client.Reader, operatorNames
 		ClientCert: string(secret.Data["tls.crt"]),
 		ClientKey:  string(secret.Data["tls.key"]),
 	}, nil
+}
+
+// talosConfigFromTalosconfig reads the current context of a talosconfig, as found in the Secret
+// Talos generates for a talos.dev ServiceAccount. The plan's endpoints win over the context's.
+func talosConfigFromTalosconfig(raw []byte, endpoints []string) (*talos.Config, error) {
+	cfg, err := clientconfig.FromBytes(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse talosconfig: %w", err)
+	}
+	ctxCfg, ok := cfg.Contexts[cfg.Context]
+	if !ok {
+		return nil, fmt.Errorf("talosconfig has no context %q", cfg.Context)
+	}
+	if len(endpoints) == 0 {
+		endpoints = ctxCfg.Endpoints
+	}
+	return &talos.Config{Endpoints: endpoints, CACert: ctxCfg.CA, ClientCert: ctxCfg.Crt, ClientKey: ctxCfg.Key}, nil
+}
+
+// isTalosServiceAccountSecret reports whether the Secret is owned by a talos.dev ServiceAccount,
+// whose controller reissues the short-lived certificate before it expires.
+func isTalosServiceAccountSecret(secret *corev1.Secret) bool {
+	for _, ref := range secret.OwnerReferences {
+		if ref.APIVersion == "talos.dev/v1alpha1" && ref.Kind == "ServiceAccount" {
+			return true
+		}
+	}
+	return false
 }

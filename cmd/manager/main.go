@@ -11,6 +11,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -70,9 +71,10 @@ func main() {
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
-		// Leases are only used in the operator namespace; node heartbeat Leases must not be cached.
+		// Leases and hook Jobs are only used in the operator namespace; node heartbeat Leases must not be cached.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
+			&batchv1.Job{}:          {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
 		}},
 		// Secrets, the kube-proxy DaemonSet and per-node Pod lists (server-side spec.nodeName selector) bypass the cache so it holds no cluster-wide Pods/Secrets.
 		Client:                        client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &appsv1.DaemonSet{}, &corev1.Pod{}}}},
@@ -107,6 +109,7 @@ func main() {
 		Discovery: discoveryClient,
 		Releases:  &release.Fetcher{HTTPClient: &http.Client{Timeout: 30 * time.Second}},
 		APIReader: mgr.GetAPIReader(),
+		Recorder:  mgr.GetEventRecorder("kangal-patch"),
 	}
 	if slackCfg.Set() {
 		if err := slackCfg.Validate(); err != nil {
@@ -132,6 +135,7 @@ func main() {
 		Client:    mgr.GetClient(),
 		Scheme:    mgr.GetScheme(),
 		Namespace: operatorNamespace,
+		Recorder:  mgr.GetEventRecorder("kangal-patch"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PatchJob")
 		os.Exit(1)

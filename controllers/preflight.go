@@ -33,6 +33,7 @@ const (
 	reasonPlanConflict               = "PlanConflict"
 	reasonKubernetesAPIUnhealthy     = "KubernetesAPIUnhealthy"
 	reasonTalosCredentialsInvalid    = "TalosCredentialsInvalid"
+	reasonTalosPermissionDenied      = "TalosPermissionDenied"
 	reasonNodeUnreachable            = "NodeUnreachable"
 	reasonInvalidTarget              = "InvalidTarget"
 	reasonTalosImageUnavailable      = "TalosImageUnavailable"
@@ -163,10 +164,14 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 			len(rollout.Unassigned), truncatedList(rollout.Unassigned, preflightMaxNamesInMessages))
 	}
 
+	checkHealthCheckExpressions(&patchPlan.Spec, res)
 	checkUpgradeOrder(patchPlan.Spec.Target, rollout, res)
 	r.checkAPIServerSkew(patchPlan.Spec.Target, rollout, res)
 	if err := rollout.CheckControlPlaneQuorum(); err != nil {
 		res.fail(reasonControlPlaneQuorum, "%v", err)
+	}
+	if err := r.warnTwoControlPlaneNodes(ctx, rollout, res); err != nil {
+		return nil, err
 	}
 
 	if err := r.checkConflictingPlans(ctx, patchPlan, targetNodes, res); err != nil {
@@ -183,6 +188,28 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	checkVersionCompatibility(ctx, patchPlan.Spec.Target, probes, res)
 
 	return res, nil
+}
+
+// warnTwoControlPlaneNodes notes in the passed checks that a cluster with exactly two control plane
+// nodes loses etcd quorum while one of them reboots. It does not block the plan.
+func (r *PatchPlanReconciler) warnTwoControlPlaneNodes(ctx context.Context, rollout *scheduling.Rollout, res *preflightResult) error {
+	if len(rollout.ControlPlaneNodes()) == 0 {
+		return nil
+	}
+	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, nil)
+	if err != nil {
+		return err
+	}
+	controlPlane := 0
+	for i := range nodes {
+		if nodeutil.IsControlPlane(&nodes[i]) {
+			controlPlane++
+		}
+	}
+	if controlPlane == 2 {
+		res.pass("WARNING: the cluster has exactly 2 control plane nodes; etcd loses quorum and the Kubernetes API is unavailable while one of them reboots")
+	}
+	return nil
 }
 
 // describeRollout summarizes the node count and concurrency of every group in schedule order.
@@ -249,7 +276,7 @@ func checkKubeletSkew(targetVersion, apiServerVersion string, res *preflightResu
 // simultaneously applied plans proceeds.
 func blocksPlan(other, plan *patchv1alpha1.PatchPlan) bool {
 	switch other.Status.Phase {
-	case patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
+	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
 		return true
 	case "", patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePreflighting:
 		if !other.CreationTimestamp.Equal(&plan.CreationTimestamp) {
@@ -340,10 +367,14 @@ func (r *PatchPlanReconciler) checkTalosNodes(ctx context.Context, patchPlan *pa
 	connCtx, cancel := context.WithTimeout(ctx, preflightCallTimeout)
 	defer cancel()
 	if err := talosClient.CheckConnection(connCtx); err != nil {
-		res.fail(reasonTalosCredentialsInvalid, "%v", err)
+		failTalos(res, reasonTalosCredentialsInvalid, err)
 		return nil
 	}
-	res.pass("Talos credentials accepted by endpoints %s", strings.Join(patchPlan.Spec.TalosConfig.Endpoints, ", "))
+	res.pass("Talos credentials accepted")
+	r.warnTalosCredentials(ctx, patchPlan, res)
+	if !checkTalosRole(ctx, talosClient, &targetNodes[0], res) {
+		return nil
+	}
 
 	target := patchPlan.Spec.Target
 	needSchematic := target.TalosVersion != "" && target.Source == "factory"
@@ -370,7 +401,11 @@ func (r *PatchPlanReconciler) checkTalosNodes(ctx context.Context, patchPlan *pa
 	unreachable := 0
 	for i, o := range outcomes {
 		if o.err != nil {
-			res.fail(reasonNodeUnreachable, "node %s is not reachable via the Talos API: %v", targetNodes[i].Name, o.err)
+			if talos.PermissionDenied(o.err) {
+				failTalos(res, reasonNodeUnreachable, o.err)
+			} else {
+				res.fail(reasonNodeUnreachable, "node %s is not reachable via the Talos API: %v", targetNodes[i].Name, o.err)
+			}
 			unreachable++
 			continue
 		}
@@ -380,6 +415,56 @@ func (r *PatchPlanReconciler) checkTalosNodes(ctx context.Context, patchPlan *pa
 		res.pass("all %d node(s) reachable via the Talos API", len(probes))
 	}
 	return probes
+}
+
+// checkTalosRole fails preflight when the credentials lack os:admin, which every plan needs to upgrade
+// Talos or patch Kubernetes components. It reports whether the plan may continue.
+func checkTalosRole(ctx context.Context, talosClient *talos.Client, node *corev1.Node, res *preflightResult) bool {
+	addr, err := nodeutil.GetNodeInternalIP(node)
+	if err != nil {
+		return true // reported per node by probeNode
+	}
+	ctx, cancel := context.WithTimeout(ctx, preflightCallTimeout)
+	defer cancel()
+	if err := talosClient.CheckAdminRole(ctx, addr); err != nil {
+		failTalos(res, reasonTalosCredentialsInvalid, err)
+		return false
+	}
+	res.pass("Talos credentials have the os:admin role")
+	return true
+}
+
+// failTalos records err, using a dedicated reason and message when the credentials' role is insufficient.
+func failTalos(res *preflightResult, reason string, err error) {
+	if talos.PermissionDenied(err) {
+		res.fail(reasonTalosPermissionDenied, "the Talos credentials' role is not allowed to call the Talos API (%v); upgrading Talos and patching Kubernetes components require os:admin", err)
+		return
+	}
+	res.fail(reason, "%v", err)
+}
+
+// warnTalosCredentials notes, without blocking the plan, a client certificate that is about to
+// expire and a single endpoint that makes a reboot of that node break the run.
+func (r *PatchPlanReconciler) warnTalosCredentials(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, res *preflightResult) {
+	cfg, err := resolveTalosConfig(ctx, r.Client, r.Namespace, patchPlan)
+	if err != nil {
+		return
+	}
+	// The in-cluster talosconfig points at the talos.default Service, which spans every control plane node.
+	if len(cfg.Endpoints) == 1 && !cfg.AutoRenewed {
+		res.pass("WARNING: only one Talos endpoint is configured; list several control plane endpoints so rebooting one does not break the run")
+	}
+	days := patchPlan.Spec.TalosConfig.CertExpiryWarningDays
+	if days == 0 || cfg.AutoRenewed {
+		return
+	}
+	expiry, err := cfg.ClientCertExpiry()
+	if err != nil {
+		return
+	}
+	if left := time.Until(expiry); left < time.Duration(days)*24*time.Hour {
+		res.pass("WARNING: the Talos client certificate expires %s (within %d days)", expiry.UTC().Format(time.RFC3339), days)
+	}
 }
 
 func probeNode(ctx context.Context, talosClient *talos.Client, node *corev1.Node, needSchematic bool) (nodeProbe, error) {

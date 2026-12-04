@@ -5,16 +5,22 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"github.com/cosi-project/runtime/pkg/resource"
+	"github.com/siderolabs/talos/pkg/machinery/api/common"
 	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
 	"github.com/siderolabs/talos/pkg/machinery/client"
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
 	configres "github.com/siderolabs/talos/pkg/machinery/resources/config"
 	runtimeres "github.com/siderolabs/talos/pkg/machinery/resources/runtime"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // callTimeout bounds every Talos API call so a hung node cannot block a reconcile worker.
@@ -38,6 +44,32 @@ type Config struct {
 	CACert     string
 	ClientCert string
 	ClientKey  string
+
+	// AutoRenewed marks credentials that Talos reissues before they expire.
+	AutoRenewed bool
+}
+
+// ClientCertExpiry returns the NotAfter time of the first client certificate.
+func (c *Config) ClientCertExpiry() (time.Time, error) {
+	data, err := decodePEM(c.ClientCert)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to decode client cert: %w", err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return time.Time{}, errors.New("client cert contains no PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to parse client cert: %w", err)
+	}
+	return cert.NotAfter, nil
+}
+
+// PermissionDenied reports whether err is a Talos API authorization failure, meaning the
+// credentials are valid but their role does not allow the call.
+func PermissionDenied(err error) bool {
+	return status.Code(err) == codes.PermissionDenied
 }
 
 // NewClient creates a new Talos client
@@ -105,6 +137,27 @@ func (c *Client) CheckConnection(ctx context.Context) error {
 		return fmt.Errorf("failed to query Talos endpoint: %w", err)
 	}
 
+	return nil
+}
+
+// CheckAdminRole reports a PermissionDenied error when the credentials may not apply machine config,
+// which also covers the Talos upgrade call (both need os:admin). It sends an empty dry-run request,
+// so nothing is applied; any other outcome, including the config being rejected, means the role is fine.
+func (c *Client) CheckAdminRole(ctx context.Context, nodeName string) error {
+	if c.client == nil {
+		return fmt.Errorf("client not initialized")
+	}
+
+	ctx, cancel := nodeCtx(ctx, nodeName)
+	defer cancel()
+
+	_, err := c.client.ApplyConfiguration(ctx, &machineapi.ApplyConfigurationRequest{
+		Mode:   machineapi.ApplyConfigurationRequest_NO_REBOOT,
+		DryRun: true,
+	})
+	if PermissionDenied(err) {
+		return fmt.Errorf("node %s: %w", nodeName, err)
+	}
 	return nil
 }
 
@@ -236,6 +289,130 @@ func (c *Client) patchMachineConfig(ctx context.Context, nodeName, patch string)
 	}
 
 	return nil
+}
+
+// MachineUnready returns why Talos does not report the node running and ready, or "" when it does.
+func (c *Client) MachineUnready(ctx context.Context, nodeName string) (string, error) {
+	if c.client == nil {
+		return "", fmt.Errorf("client not initialized")
+	}
+
+	ctx, cancel := nodeCtx(ctx, nodeName)
+	defer cancel()
+
+	res, err := c.client.COSI.Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.MachineStatusType, runtimeres.MachineStatusID, resource.VersionUndefined))
+	if err != nil {
+		return "", fmt.Errorf("failed to get machine status from node %s: %w", nodeName, err)
+	}
+	ms, ok := res.(*runtimeres.MachineStatus)
+	if !ok {
+		return "", fmt.Errorf("unexpected resource type for machine status on node %s", nodeName)
+	}
+
+	spec := ms.TypedSpec()
+	if spec.Stage != runtimeres.MachineStageRunning {
+		return fmt.Sprintf("Talos machine stage is %s", spec.Stage), nil
+	}
+	if !spec.Status.Ready {
+		unmet := make([]string, len(spec.Status.UnmetConditions))
+		for i, u := range spec.Status.UnmetConditions {
+			unmet[i] = u.Name + ": " + u.Reason
+		}
+		return "Talos machine not ready: " + strings.Join(unmet, ", "), nil
+	}
+	return "", nil
+}
+
+// EtcdUnhealthy returns why etcd is not healthy, or "" when it is: every control plane node reports
+// a leader, no errors and is not a learner, and the member list holds exactly one voting member per
+// control plane node. A node that does not answer counts as unhealthy, not as an error.
+func (c *Client) EtcdUnhealthy(ctx context.Context, controlPlaneNodes []string) (string, error) {
+	if c.client == nil {
+		return "", fmt.Errorf("client not initialized")
+	}
+	if len(controlPlaneNodes) == 0 {
+		return "", nil
+	}
+
+	for _, node := range controlPlaneNodes {
+		nctx, cancel := nodeCtx(ctx, node)
+		resp, err := c.client.EtcdStatus(nctx)
+		cancel()
+		if err != nil {
+			return fmt.Sprintf("etcd status on %s: %v", node, err), nil
+		}
+		if len(resp.Messages) == 0 || resp.Messages[0].MemberStatus == nil {
+			return "etcd status on " + node + ": empty response", nil
+		}
+		st := resp.Messages[0].MemberStatus
+		switch {
+		case len(st.Errors) > 0:
+			return fmt.Sprintf("etcd on %s reports errors: %s", node, strings.Join(st.Errors, "; ")), nil
+		case st.IsLearner:
+			return "etcd on " + node + " is still a learner", nil
+		case st.Leader == 0:
+			return "etcd on " + node + " sees no leader", nil
+		}
+	}
+
+	nctx, cancel := nodeCtx(ctx, controlPlaneNodes[0])
+	defer cancel()
+	resp, err := c.client.EtcdMemberList(nctx, &machineapi.EtcdMemberListRequest{})
+	if err != nil {
+		return fmt.Sprintf("etcd member list: %v", err), nil
+	}
+	if len(resp.Messages) == 0 {
+		return "etcd member list: empty response", nil
+	}
+	voting := 0
+	for _, m := range resp.Messages[0].Members {
+		if m.IsLearner {
+			return "etcd member " + m.Hostname + " is still a learner", nil
+		}
+		voting++
+	}
+	if voting != len(controlPlaneNodes) {
+		return fmt.Sprintf("etcd has %d voting member(s), want one per control plane node (%d)", voting, len(controlPlaneNodes)), nil
+	}
+	return "", nil
+}
+
+// ErrImageAPIUnsupported is returned by PullImage when the node's Talos has no image service API
+// (Talos older than 1.13).
+var ErrImageAPIUnsupported = errors.New("node has no Talos image pull API (Talos older than 1.13)")
+
+// PullImage pulls image into the node's system containerd namespace, where the Talos upgrade looks
+// for its installer image. The pull is aborted when no progress arrives for stall; ctx bounds the
+// whole pull.
+func (c *Client) PullImage(ctx context.Context, nodeName, image string, stall time.Duration) error {
+	if c.client == nil {
+		return fmt.Errorf("client not initialized")
+	}
+
+	ctx, cancel := context.WithCancelCause(client.WithNode(ctx, nodeName))
+	defer cancel(nil)
+	stalled := fmt.Errorf("no pull progress for %s", stall)
+	timer := time.AfterFunc(stall, func() { cancel(stalled) })
+	defer timer.Stop()
+
+	stream, err := c.client.ImageClient.Pull(ctx, &machineapi.ImageServicePullRequest{
+		Containerd: &common.ContainerdInstance{Driver: common.ContainerDriver_CONTAINERD, Namespace: common.ContainerdNamespace_NS_SYSTEM},
+		ImageRef:   image,
+	})
+	for err == nil {
+		_, err = stream.Recv()
+		timer.Reset(stall)
+	}
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if status.Code(err) == codes.Unimplemented {
+		return ErrImageAPIUnsupported
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		err = cause
+	}
+	return fmt.Errorf("failed to pull %s on node %s: %w", image, nodeName, err)
 }
 
 // Close closes the Talos client connection

@@ -29,7 +29,7 @@ type PatchJobSpec struct {
 // PatchJobStatus defines the observed state of PatchJob
 type PatchJobStatus struct {
 	// Phase represents the current phase of the patch operation
-	// +kubebuilder:validation:Enum=Pending;Draining;Upgrading;Rebooting;UpgradingKubernetes;ValidatingKubernetes;Completed;Failed
+	// +kubebuilder:validation:Enum=Pending;HealthGate;Draining;WaitingForVolumeDetach;Upgrading;Rebooting;PostRebootHealth;UpgradingKubernetes;ValidatingKubernetes;Completed;Failed
 	Phase PatchJobPhase `json:"phase,omitempty"`
 
 	// Message contains human-readable message about current state
@@ -48,6 +48,11 @@ type PatchJobStatus struct {
 	// +optional
 	DrainStartTime *metav1.Time `json:"drainStartTime,omitempty"`
 
+	// VolumeDetachStartTime is when the drained node started waiting for its VolumeAttachments to
+	// go; volumeDetach.timeout counts from here
+	// +optional
+	VolumeDetachStartTime *metav1.Time `json:"volumeDetachStartTime,omitempty"`
+
 	// RebootStartTime is when the Talos upgrade was started; the plan's rebootTimeout counts from here
 	// +optional
 	RebootStartTime *metav1.Time `json:"rebootStartTime,omitempty"`
@@ -56,6 +61,11 @@ type PatchJobStatus struct {
 	// kubernetesUpgradeTimeout counts from here
 	// +optional
 	KubernetesUpgradeStartTime *metav1.Time `json:"kubernetesUpgradeStartTime,omitempty"`
+
+	// HealthGateStartTime is when the node started waiting in HealthGate or PostRebootHealth; the
+	// plan's healthGate.timeout counts from here
+	// +optional
+	HealthGateStartTime *metav1.Time `json:"healthGateStartTime,omitempty"`
 
 	// PreUpgradeBootID is the node's boot ID when the Talos upgrade was started, used to detect that
 	// the node rebooted
@@ -84,9 +94,12 @@ type PatchJobPhase string
 
 const (
 	PatchJobPhasePending              PatchJobPhase = "Pending"
+	PatchJobPhaseHealthGate           PatchJobPhase = "HealthGate"
 	PatchJobPhaseDraining             PatchJobPhase = "Draining"
+	PatchJobPhaseWaitingForVolumes    PatchJobPhase = "WaitingForVolumeDetach"
 	PatchJobPhaseUpgrading            PatchJobPhase = "Upgrading"
 	PatchJobPhaseRebooting            PatchJobPhase = "Rebooting"
+	PatchJobPhasePostRebootHealth     PatchJobPhase = "PostRebootHealth"
 	PatchJobPhaseUpgradingKubernetes  PatchJobPhase = "UpgradingKubernetes"
 	PatchJobPhaseValidatingKubernetes PatchJobPhase = "ValidatingKubernetes"
 	PatchJobPhaseCompleted            PatchJobPhase = "Completed"

@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +33,8 @@ type talosAPI interface {
 	Upgrade(ctx context.Context, nodeName, image string) error
 	PatchKubeletVersion(ctx context.Context, nodeName, kubeletImage string) error
 	PatchControlPlaneVersion(ctx context.Context, nodeName, apiServerImage, controllerManagerImage, schedulerImage string) error
+	MachineUnready(ctx context.Context, nodeName string) (string, error)
+	EtcdUnhealthy(ctx context.Context, controlPlaneNodes []string) (string, error)
 	Close() error
 }
 
@@ -44,6 +47,9 @@ type PatchJobReconciler struct {
 
 	// NewTalosClient overrides talos.NewClient; tests inject a fake.
 	NewTalosClient func(*talos.Config) (talosAPI, error)
+
+	// Recorder emits Kubernetes Events; nil disables them.
+	Recorder events.EventRecorder
 
 	// transientSince holds the time of the first unbroken run of transient errors per PatchJob.
 	// In-memory only: a controller restart simply restarts the retry window.
@@ -109,11 +115,17 @@ func (r *PatchJobReconciler) reconcilePhase(ctx context.Context, patchJob *patch
 	case "":
 		return r.initJob(ctx, patchJob)
 
+	case patchv1alpha1.PatchJobPhaseHealthGate, patchv1alpha1.PatchJobPhasePostRebootHealth:
+		return r.waitForHealthGate(ctx, patchJob)
+
 	case patchv1alpha1.PatchJobPhasePending:
 		return r.startDrain(ctx, patchJob)
 
 	case patchv1alpha1.PatchJobPhaseDraining:
 		return r.waitForDrain(ctx, patchJob)
+
+	case patchv1alpha1.PatchJobPhaseWaitingForVolumes:
+		return r.waitForVolumeDetach(ctx, patchJob.DeepCopy(), patchJob)
 
 	case patchv1alpha1.PatchJobPhaseUpgrading:
 		return r.startUpgrade(ctx, patchJob)
@@ -224,8 +236,8 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 		// A Talos OS upgrade requires cordon/drain/reboot; a Kubernetes-only upgrade patches the
 		// kubelet (and control plane static pods) in place without disrupting the node.
 		if talosNeedsUpgrade {
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhasePending
-			patchJob.Status.Message = "initialized, ready to drain"
+			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseHealthGate
+			patchJob.Status.Message = "initialized, checking cluster health before drain"
 		} else {
 			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgradingKubernetes
 			patchJob.Status.Message = "initialized, ready to upgrade kubernetes"
@@ -287,7 +299,7 @@ func (r *PatchJobReconciler) failJob(ctx context.Context, original, modified *pa
 	logger.Error(err, message)
 
 	switch original.Status.Phase {
-	case patchv1alpha1.PatchJobPhasePending, patchv1alpha1.PatchJobPhaseDraining, patchv1alpha1.PatchJobPhaseUpgrading:
+	case patchv1alpha1.PatchJobPhasePending, patchv1alpha1.PatchJobPhaseDraining, patchv1alpha1.PatchJobPhaseWaitingForVolumes, patchv1alpha1.PatchJobPhaseUpgrading:
 		if uerr := drain.NewDrainer(r.Client).UncordonNode(ctx, modified.Spec.NodeName); uerr != nil {
 			logger.Error(uerr, "failed to uncordon node after failure", "node", modified.Spec.NodeName)
 		}
@@ -469,18 +481,9 @@ func (r *PatchJobReconciler) waitForDrain(ctx context.Context, patchJob *patchv1
 		return ctrl.Result{RequeueAfter: requeueForDrainCheck}, nil
 	}
 
-	// Drain complete, move to upgrade phase
-	patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgrading
-	patchJob.Status.Message = "drain complete, ready to upgrade"
-
-	if err := r.patchStatus(ctx, original, patchJob); err != nil {
-		logger.Error(err, "failed to update status")
-		return ctrl.Result{}, err
-	}
-
+	// Drain complete; volumes must detach before the upgrade
 	logger.Info("node drained successfully", "node", patchJob.Spec.NodeName)
-
-	return ctrl.Result{RequeueAfter: requeueForUpgradeStart}, nil
+	return r.waitForVolumeDetach(ctx, original, patchJob)
 }
 
 // startUpgrade initiates the Talos upgrade operation
@@ -608,20 +611,15 @@ func (r *PatchJobReconciler) waitForReboot(ctx context.Context, patchJob *patchv
 
 		patchJob.Status.CurrentTalosVersion = currentVersion
 
-		// Uncordon the node
+		// Uncordon first: workloads must be able to return for the post-reboot health checks to pass
 		drainer := drain.NewDrainer(r.Client)
 		if err := drainer.UncordonNode(ctx, patchJob.Spec.NodeName); err != nil {
 			return r.retryOrFail(ctx, original, patchJob, "failed to uncordon node", err)
 		}
 
-		// A Kubernetes upgrade may also have been requested alongside the Talos OS upgrade
-		if patchJob.Spec.Target.KubernetesVersion != "" && patchJob.Status.CurrentKubernetesVersion != patchJob.Spec.Target.KubernetesVersion {
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgradingKubernetes
-			patchJob.Status.Message = "talos upgrade completed, ready to upgrade kubernetes"
-		} else {
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseCompleted
-			patchJob.Status.Message = "upgrade completed successfully"
-		}
+		patchJob.Status.Phase = patchv1alpha1.PatchJobPhasePostRebootHealth
+		patchJob.Status.Message = "rebooted, checking cluster health"
+		patchJob.Status.HealthGateStartTime = nil
 
 		if err := r.patchStatus(ctx, original, patchJob); err != nil {
 			logger.Error(err, "failed to update status")
@@ -643,13 +641,7 @@ func (r *PatchJobReconciler) nodeUnhealthy(ctx context.Context, node *corev1.Nod
 	if preUpgradeBootID != "" && node.Status.NodeInfo.BootID == preUpgradeBootID {
 		return "kubelet has not reported since the reboot", nil
 	}
-	ready := false
-	for _, c := range node.Status.Conditions {
-		if c.Type == corev1.NodeReady {
-			ready = c.Status == corev1.ConditionTrue
-		}
-	}
-	if !ready {
+	if !nodeutil.IsReady(node) {
 		return "node is not Ready", nil
 	}
 	if nodeutil.IsControlPlane(node) {

@@ -220,6 +220,12 @@ spec:
                   counts from here
                 format: date-time
                 type: string
+              healthGateStartTime:
+                description: |-
+                  HealthGateStartTime is when the node started waiting in HealthGate or PostRebootHealth; the
+                  plan's healthGate.timeout counts from here
+                format: date-time
+                type: string
               kubernetesUpgradeStartTime:
                 description: |-
                   KubernetesUpgradeStartTime is when the Kubernetes upgrade patch was applied; the plan's
@@ -234,9 +240,12 @@ spec:
                 description: Phase represents the current phase of the patch operation
                 enum:
                 - Pending
+                - HealthGate
                 - Draining
+                - WaitingForVolumeDetach
                 - Upgrading
                 - Rebooting
+                - PostRebootHealth
                 - UpgradingKubernetes
                 - ValidatingKubernetes
                 - Completed
@@ -263,6 +272,12 @@ spec:
               targetTalosVersion:
                 description: TargetTalosVersion is the extracted Talos version tag
                   for display (e.g., v1.11.5)
+                type: string
+              volumeDetachStartTime:
+                description: |-
+                  VolumeDetachStartTime is when the drained node started waiting for its VolumeAttachments to
+                  go; volumeDetach.timeout counts from here
+                format: date-time
                 type: string
             type: object
         type: object

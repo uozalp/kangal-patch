@@ -3,9 +3,11 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -43,6 +46,12 @@ type PatchPlanReconciler struct {
 	// configured, in which case SlackErr says why, if it is invalid.
 	Slack    slack.Notifier
 	SlackErr error
+	// Recorder emits Kubernetes Events; nil disables them.
+	Recorder events.EventRecorder
+	// PullImage overrides the Talos installer image pre-pull; tests inject a fake.
+	PullImage imagePuller
+
+	prePulls prePullTracker
 }
 
 // JobCounts are the PatchJob outcomes of the unique nodes covered by the rollout.
@@ -70,6 +79,8 @@ const (
 // Leader election records events in the operator namespace.
 // +kubebuilder:rbac:groups="",namespace=kangal-patch,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,resourceNames=kube-proxy,verbs=get;update;patch
+// Events about cluster-scoped PatchPlans are recorded in the default namespace.
+// +kubebuilder:rbac:groups=events.k8s.io,namespace=default,resources=events,verbs=create;patch
 
 // kubeProxyDaemonSetName/kubeProxyNamespace identify the cluster-wide kube-proxy DaemonSet that
 // is upgraded once, after all control plane nodes have completed their Kubernetes upgrade.
@@ -86,6 +97,7 @@ func (r *PatchPlanReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	var patchPlan patchv1alpha1.PatchPlan
 	if err := r.Get(ctx, req.NamespacedName, &patchPlan); err != nil {
 		if errors.IsNotFound(err) {
+			r.prePulls.forget(req.Name)
 			return ctrl.Result{}, nil
 		}
 		logger.Error(err, "unable to fetch PatchPlan")
@@ -149,8 +161,10 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 	// Update status counts and total nodes
 	original := patchPlan.DeepCopy()
 	jobSummary := summarize(patchPlan, rollout, jobsByNode, activeLeases)
+	// Health check waits that exceeded healthGate.timeout, given-up pre-pulls and groups stopped by a pre hook count towards the failure policy like failed nodes
+	failed := jobSummary.Failed + patchPlan.Status.HealthCheckFailures + prePullFailures(&patchPlan.Status) + hookFailures(&patchPlan.Status)
 	// Deleting accepted failed jobs (to retry them) must not leave a credit for future failures
-	patchPlan.Status.FailuresAcknowledged = min(patchPlan.Status.FailuresAcknowledged, jobSummary.Failed)
+	patchPlan.Status.FailuresAcknowledged = min(patchPlan.Status.FailuresAcknowledged, failed)
 	patchPlan.Status.TargetTalosVersion = patchPlan.Spec.Target.TalosVersion
 	patchPlan.Status.TargetKubernetesVersion = patchPlan.Spec.Target.KubernetesVersion
 
@@ -166,11 +180,11 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 		return ctrl.Result{}, err
 	}
 	if cancelled {
-		return terminalResult(patchPlan), nil
+		return r.finishRollout(ctx, patchPlan, rollout, jobsByNode)
 	}
 
 	// Handle pause/resume state
-	paused, err := r.ensurePauseState(ctx, patchPlan, jobSummary.Failed)
+	paused, err := r.ensurePauseState(ctx, patchPlan, failed)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -194,22 +208,39 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
+	// A failed plan pre hook fails the plan; nothing is scheduled, but post hooks still clean up
+	if hook := preHookFailed(&patchPlan.Status, ""); hook != nil {
+		if patchPlan.Status.Phase != patchv1alpha1.PatchPhaseFailed {
+			if err := r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
+				s.Phase = patchv1alpha1.PatchPhaseFailed
+				s.Message = fmt.Sprintf("pre hook %s failed: %s", hook.Name, hook.Message)
+				s.CompletionTime = &metav1.Time{Time: time.Now()}
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return r.finishRollout(ctx, patchPlan, rollout, jobsByNode)
+	}
+
 	// Must precede the completion check: a failed last node must not turn the plan Completed
-	failureBudgetExceeded, err := r.failureBudgetExceeded(ctx, patchPlan, jobSummary.Failed)
+	failureBudgetExceeded, err := r.failureBudgetExceeded(ctx, patchPlan, failed)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if failureBudgetExceeded {
+		if patchPlan.Status.Phase == patchv1alpha1.PatchPhaseFailed {
+			return r.finishRollout(ctx, patchPlan, rollout, jobsByNode)
+		}
 		return terminalResult(patchPlan), nil
 	}
 
-	// Check if all nodes are processed
-	allProcessed, err := r.allNodesProcessed(ctx, patchPlan, jobSummary, rollout.Total())
+	// Check if all nodes are processed; nodes of groups stopped by a failed pre hook are never scheduled
+	allProcessed, err := r.allNodesProcessed(ctx, patchPlan, jobSummary, rollout.Total()-stoppedNodes(&patchPlan.Status))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if allProcessed {
-		return terminalResult(patchPlan), nil
+		return r.finishRollout(ctx, patchPlan, rollout, jobsByNode)
 	}
 
 	// Check maintenance window
@@ -253,6 +284,7 @@ func (r *PatchPlanReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&patchv1alpha1.PatchPlan{}).
 		Watches(&patchv1alpha1.PatchPlan{}, handler.EnqueueRequestsFromMapFunc(parentPlanRequest)). // child plans wake their auto-update template
 		Owns(&patchv1alpha1.PatchJob{}).
+		Owns(&batchv1.Job{}). // hook Jobs
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
 		Complete(r)
 }
@@ -292,7 +324,7 @@ func (r *PatchPlanReconciler) failureBudgetExceeded(ctx context.Context, patchPl
 	if patchPlan.Status.Phase != patchv1alpha1.PatchPhaseFailed {
 		if err := r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
 			s.Phase = patchv1alpha1.PatchPhaseFailed
-			s.Message = fmt.Sprintf("failure policy Halt: %d failed node(s), maxFailures %d", failedCount, policy.MaxFailures)
+			s.Message = fmt.Sprintf("failure policy Halt: %s, maxFailures %d", describeFailures(patchPlan, failedCount), policy.MaxFailures)
 			s.CompletionTime = &metav1.Time{Time: time.Now()}
 		}); err != nil {
 			return true, err
@@ -301,6 +333,22 @@ func (r *PatchPlanReconciler) failureBudgetExceeded(ctx context.Context, patchPl
 
 	logger.Info("PatchPlan failed due to failure policy", "failed", failedCount, "maxFailures", policy.MaxFailures)
 	return true, nil
+}
+
+// describeFailures splits the failures counted by the failure policy into their causes.
+func describeFailures(patchPlan *patchv1alpha1.PatchPlan, failedCount int) string {
+	healthChecks, prePulls, hooks := patchPlan.Status.HealthCheckFailures, prePullFailures(&patchPlan.Status), hookFailures(&patchPlan.Status)
+	parts := []string{fmt.Sprintf("%d failed node(s)", failedCount-healthChecks-prePulls-hooks)}
+	if healthChecks > 0 {
+		parts = append(parts, fmt.Sprintf("%d health check timeout(s)", healthChecks))
+	}
+	if prePulls > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed pre-pull(s)", prePulls))
+	}
+	if hooks > 0 {
+		parts = append(parts, fmt.Sprintf("%d group(s) stopped by a failed pre hook", hooks))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // pauseOnFailures sets spec.paused so the regular pause handling takes over; the user resumes by
@@ -316,7 +364,7 @@ func (r *PatchPlanReconciler) pauseOnFailures(ctx context.Context, patchPlan *pa
 
 	return r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
 		s.Phase = patchv1alpha1.PatchPhasePaused
-		s.Message = fmt.Sprintf("Paused by failure policy: %d failed node(s). Inspect or delete the failed PatchJobs, then set spec.paused=false to resume", failedCount)
+		s.Message = fmt.Sprintf("Paused by failure policy: %s. Inspect or delete the failed PatchJobs, then set spec.paused=false to resume", describeFailures(patchPlan, failedCount))
 	})
 }
 

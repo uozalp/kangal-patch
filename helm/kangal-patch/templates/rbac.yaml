@@ -68,6 +68,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - persistentvolumes
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
   - pods/eviction
   verbs:
   - create
@@ -81,6 +87,50 @@ rules:
   - get
   - update
   - patch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - volumeattachments
+  verbs:
+  - get
+  - list
+  - watch
+{{- with .Values.rbac.extraRules }}
+{{ toYaml . }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kangalpatch.fullname" . }}-events-role
+  namespace: default
+  labels:
+    {{- include "kangalpatch.labels" . | nindent 4 }}
+rules:
+# Events about cluster-scoped PatchPlans are recorded in the default namespace.
+- apiGroups:
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kangalpatch.fullname" . }}-events-rolebinding
+  namespace: default
+  labels:
+    {{- include "kangalpatch.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kangalpatch.fullname" . }}-events-role
+subjects:
+- kind: ServiceAccount
+  name: {{ include "kangalpatch.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -130,6 +180,16 @@ rules:
   verbs:
   - create
   - patch
+# Pre and post hooks run as Jobs in the operator namespace.
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

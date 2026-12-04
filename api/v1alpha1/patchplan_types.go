@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -305,6 +306,309 @@ type PatchPlanSpec struct {
 	// Maintenance defines maintenance windows for patching operations
 	// +optional
 	Maintenance *MaintenanceSpec `json:"maintenance,omitempty"`
+
+	// HealthChecks gate every scheduling round: no new node is started until all of them pass.
+	// Groups may add checks of their own under groups.<name>.healthChecks.
+	// +listType=map
+	// +listMapKey=description
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	HealthChecks []HealthCheck `json:"healthChecks,omitempty"`
+
+	// HealthGate configures the built-in health checks every node must pass before it is drained
+	// and after it rebooted. Groups may override it field by field.
+	// +optional
+	HealthGate *HealthGateSpec `json:"healthGate,omitempty"`
+
+	// VolumeDetach holds a drained node until its VolumeAttachments are gone before it is upgraded.
+	// Groups may override it field by field.
+	// +optional
+	VolumeDetach *VolumeDetachSpec `json:"volumeDetach,omitempty"`
+
+	// PrePull pulls the installer image onto each node before it is cordoned.
+	// +optional
+	PrePull *PrePullSpec `json:"prePull,omitempty"`
+
+	// Hooks are Jobs run before the first node is touched and after the plan finished. Groups may
+	// declare hooks of their own that run around that group.
+	// +optional
+	Hooks *HooksSpec `json:"hooks,omitempty"`
+}
+
+// DefaultHookTimeout is how long a hook Job may run when its timeout is unset.
+const DefaultHookTimeout = 10 * time.Minute
+
+// HookStage is when a hook runs: before (pre) or after (post) the plan or group.
+type HookStage string
+
+const (
+	HookPre  HookStage = "pre"
+	HookPost HookStage = "post"
+)
+
+// HooksSpec lists the hooks run before and after a plan or group, each list in order, one at a time.
+type HooksSpec struct {
+	// Pre hooks run before the first node is touched. A failure stops the rollout (plan hooks) or
+	// the group (group hooks); the remaining pre hooks are skipped.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Pre []Hook `json:"pre,omitempty"`
+
+	// Post hooks run once the plan or group finished, whether it succeeded, failed or was
+	// cancelled. A failure is recorded and the next post hook still runs.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Post []Hook `json:"post,omitempty"`
+}
+
+// Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+// (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
+type Hook struct {
+	// Name identifies the hook within its list.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// Image is the container image to run.
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// ServiceAccountName is the ServiceAccount the hook runs as, in the operator namespace.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// Env sets environment variables of the hook container.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// EnvFrom sets environment variables from Secrets or ConfigMaps in the operator namespace.
+	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+
+	// Timeout is how long the hook Job may run before it fails. Default 10m.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// BackoffLimit is the number of retries of a failing hook pod. Default 0.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	BackoffLimit *int32 `json:"backoffLimit,omitempty"`
+}
+
+// DefaultVolumeDetachTimeout is how long a drained node may wait for its volumes to detach when unset.
+const DefaultVolumeDetachTimeout = 5 * time.Minute
+
+// VolumeDetachOnTimeout is what happens when volumes are still attached after volumeDetach.timeout.
+// +kubebuilder:validation:Enum=Fail;Continue;ContinueIfOrphaned
+type VolumeDetachOnTimeout string
+
+const (
+	VolumeDetachFail     VolumeDetachOnTimeout = "Fail"
+	VolumeDetachContinue VolumeDetachOnTimeout = "Continue"
+	// VolumeDetachContinueIfOrphaned continues only when no pod left on the node uses the attached volumes.
+	VolumeDetachContinueIfOrphaned VolumeDetachOnTimeout = "ContinueIfOrphaned"
+)
+
+// VolumeDetachSpec configures the wait for storage.k8s.io VolumeAttachments to leave a drained node.
+type VolumeDetachSpec struct {
+	// Enabled turns the wait on (default true). Nodes without VolumeAttachments and single-node
+	// clusters never wait.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Timeout is the longest a drained node waits for its volumes to detach. Default 5m.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// OnTimeout is Fail (the PatchJob fails, counted by failurePolicy), Continue (upgrade anyway
+	// and record a warning Event) or ContinueIfOrphaned (continue only when no pod left on the node
+	// uses the remaining volumes, otherwise fail). Default Fail.
+	// +optional
+	OnTimeout VolumeDetachOnTimeout `json:"onTimeout,omitempty"`
+}
+
+// VolumeDetachFor resolves the volume detach settings of a group: group value, then plan value,
+// then default.
+func (p *PatchPlan) VolumeDetachFor(group string) (enabled bool, timeout time.Duration, onTimeout VolumeDetachOnTimeout) {
+	enabled, timeout, onTimeout = true, DefaultVolumeDetachTimeout, VolumeDetachFail
+	for _, v := range []*VolumeDetachSpec{p.Spec.VolumeDetach, p.Spec.Groups[group].VolumeDetach} {
+		if v == nil {
+			continue
+		}
+		if v.Enabled != nil {
+			enabled = *v.Enabled
+		}
+		if v.Timeout != nil {
+			timeout = v.Timeout.Duration
+		}
+		if v.OnTimeout != "" {
+			onTimeout = v.OnTimeout
+		}
+	}
+	return enabled, timeout, onTimeout
+}
+
+// Defaults of spec.prePull.
+const (
+	DefaultPrePullConcurrency = 2
+	DefaultPrePullTimeout     = 10 * time.Minute
+)
+
+// PrePullMode selects which nodes are pulled before scheduling continues.
+// +kubebuilder:validation:Enum=all;perGroup
+type PrePullMode string
+
+const (
+	// PrePullAll pulls onto every node of the rollout before the first one is patched.
+	PrePullAll PrePullMode = "all"
+	// PrePullPerGroup pulls onto the nodes of a group right before that group starts.
+	PrePullPerGroup PrePullMode = "perGroup"
+)
+
+// PrePullSpec configures pulling the installer image onto nodes before they are cordoned, so
+// registry, schematic or tag problems show up before any node is touched.
+type PrePullSpec struct {
+	// Enabled turns pre-pulling on (default true). Disable it for air-gapped clusters or
+	// constrained links.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Mode is all (default) or perGroup.
+	// +optional
+	Mode PrePullMode `json:"mode,omitempty"`
+
+	// Concurrency is the number of nodes pulling at the same time. Default 2.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Concurrency int `json:"concurrency,omitempty"`
+
+	// Timeout is how long a node may keep failing to pull, retrying with backoff, before it counts
+	// as one failure towards failurePolicy.maxFailures and is upgraded without a pre-pulled image.
+	// Default 10m.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+}
+
+// PrePull resolves spec.prePull with its defaults. Enabled is false when the plan has no Talos target.
+func (p *PatchPlan) PrePull() (enabled bool, mode PrePullMode, concurrency int, timeout time.Duration) {
+	enabled, mode, concurrency, timeout = p.Spec.Target.TalosVersion != "", PrePullAll, DefaultPrePullConcurrency, DefaultPrePullTimeout
+	if s := p.Spec.PrePull; s != nil {
+		if s.Enabled != nil {
+			enabled = enabled && *s.Enabled
+		}
+		if s.Mode != "" {
+			mode = s.Mode
+		}
+		if s.Concurrency > 0 {
+			concurrency = s.Concurrency
+		}
+		if s.Timeout != nil {
+			timeout = s.Timeout.Duration
+		}
+	}
+	return enabled, mode, concurrency, timeout
+}
+
+// DefaultHealthGateTimeout is how long a node may wait for the health gate when unset.
+const DefaultHealthGateTimeout = 10 * time.Minute
+
+// HealthGateSpec configures the built-in health gate: the node is Ready in Kubernetes, Talos
+// reports it running and ready, every control plane node is Ready and, for control plane nodes,
+// etcd has one healthy voting member per control plane node and a leader.
+// +kubebuilder:validation:XValidation:rule="!has(self.timeout) || duration(self.timeout) > duration('0s')",message="healthGate.timeout must be greater than 0"
+type HealthGateSpec struct {
+	// Etcd enables the etcd membership check for control plane nodes (default true). DANGEROUS:
+	// disabling it can take down an etcd member while quorum is already degraded and lose the
+	// cluster. Only for emergencies.
+	// +optional
+	Etcd *bool `json:"etcd,omitempty"`
+
+	// Timeout bounds every health wait, default 10m: healthChecks failing before a node of the
+	// group is scheduled (counted as one failure towards failurePolicy, then the wait restarts), and
+	// a node waiting in HealthGate before drain or PostRebootHealth after reboot (its PatchJob fails).
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+}
+
+// HealthGateFor resolves the health gate of a group: group value, then plan value, then default.
+func (p *PatchPlan) HealthGateFor(group string) (etcd bool, timeout time.Duration) {
+	etcd, timeout = true, DefaultHealthGateTimeout
+	for _, g := range []*HealthGateSpec{p.Spec.HealthGate, p.Spec.Groups[group].HealthGate} {
+		if g == nil {
+			continue
+		}
+		if g.Etcd != nil {
+			etcd = *g.Etcd
+		}
+		if g.Timeout != nil {
+			timeout = g.Timeout.Duration
+		}
+	}
+	return etcd, timeout
+}
+
+// HealthCheck is a CEL expression evaluated against one named object or every object matching a
+// label selector. The object's metadata, spec and status are bound as variables of the same name
+// and the whole object as "object".
+// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.labelSelector)",message="exactly one of name and labelSelector must be set"
+type HealthCheck struct {
+	// Description names the check in status, messages and Events. Unique within its list.
+	// +kubebuilder:validation:MinLength=1
+	Description string `json:"description"`
+
+	// APIVersion of the checked object, e.g. "apps/v1".
+	// +kubebuilder:validation:MinLength=1
+	APIVersion string `json:"apiVersion"`
+
+	// Kind of the checked object, e.g. "Deployment".
+	// +kubebuilder:validation:MinLength=1
+	Kind string `json:"kind"`
+
+	// Name selects a single object.
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// Namespace of the object(s). Omit for cluster-scoped kinds; with labelSelector it also
+	// selects across all namespaces.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// LabelSelector selects a set of objects; all must satisfy expr and at least one must exist.
+	// +optional
+	LabelSelector *metav1.LabelSelector `json:"labelSelector,omitempty"`
+
+	// Expr is a CEL expression that must evaluate to true. Evaluation errors count as failing.
+	// +kubebuilder:validation:MinLength=1
+	Expr string `json:"expr"`
+
+	// StableFor is how long the check must pass continuously before it counts as passing.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	StableFor *metav1.Duration `json:"stableFor,omitempty"`
+
+	// SkipAfterPreHooks evaluates the check only until a pre hook of the plan or of the group being
+	// scheduled has started, for checks that a hook deliberately breaks (e.g. a maintenance flag).
+	// +optional
+	SkipAfterPreHooks bool `json:"skipAfterPreHooks,omitempty"`
 }
 
 // Built-in group names that are always available without being declared under spec.groups.
@@ -324,6 +628,27 @@ type GroupSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=1
 	Concurrency int `json:"concurrency,omitempty"`
+
+	// HealthChecks are evaluated, in addition to the plan-wide ones, before each node of this
+	// group is scheduled.
+	// +listType=map
+	// +listMapKey=description
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	HealthChecks []HealthCheck `json:"healthChecks,omitempty"`
+
+	// HealthGate overrides the plan's healthGate fields for nodes of this group.
+	// +optional
+	HealthGate *HealthGateSpec `json:"healthGate,omitempty"`
+
+	// VolumeDetach overrides the plan's volumeDetach fields for nodes of this group.
+	// +optional
+	VolumeDetach *VolumeDetachSpec `json:"volumeDetach,omitempty"`
+
+	// Hooks run around this group: pre hooks once before its first node is scheduled, post hooks
+	// once it finished. A failing pre hook stops the group and counts once towards failurePolicy.
+	// +optional
+	Hooks *HooksSpec `json:"hooks,omitempty"`
 }
 
 // StrategySpec defines how groups are rolled out.
@@ -435,8 +760,20 @@ type TalosConfig struct {
 	// +optional
 	Endpoints []string `json:"endpoints,omitempty"`
 
-	// SecretRef references a Secret with raw or base64-encoded PEM keys ca.crt, tls.crt and tls.key
-	SecretRef *SecretReference `json:"secretRef"`
+	// SecretRef references a Secret in the operator namespace holding either a talosconfig under the key
+	// "config" (as generated by Talos for a talos.dev ServiceAccount) or raw or base64-encoded PEM keys
+	// ca.crt, tls.crt and tls.key. If omitted, the Secret "kangal-patch-talos" generated by Talos for the
+	// Helm chart's talos.dev ServiceAccount is used.
+	// +optional
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+
+	// CertExpiryWarningDays makes preflight warn when the client certificate expires within this many
+	// days. Zero disables the warning. It never applies to credentials Talos reissues itself, such as
+	// the Secret generated for a talos.dev ServiceAccount.
+	// +kubebuilder:default=14
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	CertExpiryWarningDays int32 `json:"certExpiryWarningDays,omitempty"`
 }
 
 // SecretReference contains a reference to a Secret
@@ -452,7 +789,7 @@ type SecretReference struct {
 // PatchPlanStatus defines the observed state of PatchPlan
 type PatchPlanStatus struct {
 	// Phase represents the current phase of the patching operation
-	// +kubebuilder:validation:Enum=Pending;Preflighting;InProgress;Paused;Cancelled;Completed;Failed;Watching
+	// +kubebuilder:validation:Enum=Pending;Preflighting;PrePulling;PreHooks;InProgress;Paused;Cancelled;Completed;Failed;Watching
 	Phase PatchPhase `json:"phase,omitempty"`
 
 	// AutoUpdate reports the release watcher state. Only set on auto-update templates.
@@ -503,6 +840,27 @@ type PatchPlanStatus struct {
 	// the Pause failure policy paused. Only failures beyond it count towards the policy.
 	// +optional
 	FailuresAcknowledged int `json:"failuresAcknowledged,omitempty"`
+
+	// HealthCheckFailures is the number of times health checks kept failing longer than
+	// healthGate.timeout before a node was scheduled. Each counts like a failed node towards
+	// failurePolicy.maxFailures.
+	// +optional
+	HealthCheckFailures int `json:"healthCheckFailures,omitempty"`
+
+	// HealthChecks is the latest result of the health checks evaluated in the last scheduling round.
+	// +optional
+	HealthChecks []HealthCheckStatus `json:"healthChecks,omitempty"`
+
+	// PrePulledNodes records the nodes whose installer image pre-pull has finished. Failed entries
+	// count like failed nodes towards failurePolicy.maxFailures.
+	// +listType=map
+	// +listMapKey=node
+	// +optional
+	PrePulledNodes []PrePulledNode `json:"prePulledNodes,omitempty"`
+
+	// Hooks records every hook started, so none is run twice.
+	// +optional
+	Hooks []HookStatus `json:"hooks,omitempty"`
 
 	// HistoryPurged is set once the finished PatchJobs were removed after spec.retention.history.
 	// The plan is frozen from then on.
@@ -558,12 +916,96 @@ type GroupStatus struct {
 	Failed int `json:"failed"`
 }
 
+// HealthCheckStatus is the latest result of one health check.
+type HealthCheckStatus struct {
+	// Group is the group that declares the check; empty for plan-wide checks.
+	// +optional
+	Group string `json:"group,omitempty"`
+
+	Description string `json:"description"`
+
+	Passing bool `json:"passing"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// LastTransitionTime is when Passing last changed (or the failing wait was counted as a failure).
+	LastTransitionTime metav1.Time `json:"lastTransitionTime"`
+
+	// LastProbeTime is when the check was last evaluated.
+	LastProbeTime metav1.Time `json:"lastProbeTime"`
+}
+
+// HookPhase is the state of a hook Job.
+// +kubebuilder:validation:Enum=Running;Succeeded;Failed
+type HookPhase string
+
+const (
+	HookRunning   HookPhase = "Running"
+	HookSucceeded HookPhase = "Succeeded"
+	HookFailed    HookPhase = "Failed"
+)
+
+// HookStatus is the state of one hook.
+type HookStatus struct {
+	// Group is the group that declares the hook; empty for plan hooks.
+	// +optional
+	Group string `json:"group,omitempty"`
+
+	Stage HookStage `json:"stage"`
+	Name  string    `json:"name"`
+
+	// Job is the name of the hook's Job in the operator namespace.
+	Job string `json:"job"`
+
+	Phase HookPhase `json:"phase"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	StartTime metav1.Time `json:"startTime"`
+
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+}
+
+// PrePullResult is the outcome of pre-pulling the installer image onto one node.
+// +kubebuilder:validation:Enum=Pulled;Skipped;Failed
+type PrePullResult string
+
+const (
+	PrePullPulled PrePullResult = "Pulled"
+	// PrePullSkipped means there was nothing to pull (node already at target) or the node's Talos
+	// has no image API.
+	PrePullSkipped PrePullResult = "Skipped"
+	// PrePullFailed means the pull kept failing for prePull.timeout; the node is upgraded anyway.
+	PrePullFailed PrePullResult = "Failed"
+)
+
+// PrePulledNode is the pre-pull outcome of one node.
+type PrePulledNode struct {
+	Node string `json:"node"`
+
+	// UID of the Node; a recreated node is pulled again.
+	UID string `json:"uid"`
+
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	Result PrePullResult `json:"result"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // PatchPhase represents the phase of patching operation
 type PatchPhase string
 
 const (
 	PatchPhasePending      PatchPhase = "Pending"
 	PatchPhasePreflighting PatchPhase = "Preflighting"
+	PatchPhasePrePulling   PatchPhase = "PrePulling"
+	PatchPhasePreHooks     PatchPhase = "PreHooks"
 	PatchPhaseInProgress   PatchPhase = "InProgress"
 	PatchPhasePaused       PatchPhase = "Paused"
 	PatchPhaseCancelled    PatchPhase = "Cancelled"
