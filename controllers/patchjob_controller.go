@@ -454,7 +454,7 @@ func (r *PatchJobReconciler) startDrain(ctx context.Context, patchJob *patchv1al
 	return ctrl.Result{RequeueAfter: requeueForDrainCheck}, nil
 }
 
-// waitForDrain checks if the node drain is complete and transitions to upgrade phase
+// waitForDrain checks if the node drain is complete, then waits for volumes to detach before the upgrade
 func (r *PatchJobReconciler) waitForDrain(ctx context.Context, patchJob *patchv1alpha1.PatchJob) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	original := patchJob.DeepCopy()

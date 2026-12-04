@@ -40,7 +40,7 @@ func IsInMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (bool,
 
 		inWindow, err := isInWindow(window, now)
 		if err != nil {
-			// Log error but continue checking other windows
+			// An invalid window never matches; the other windows are still checked
 			continue
 		}
 		if inWindow {

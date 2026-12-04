@@ -434,7 +434,8 @@ func (r *PatchPlanReconciler) ensureKubeProxyUpgraded(ctx context.Context, kuber
 
 // ensureCancelledState checks if the PatchPlan has been cancelled and updates the status
 // accordingly. Returns true if cancelled, in which case Reconcile must stop scheduling new
-// nodes; unlike pause this is a terminal phase and the reconciler does not requeue.
+// nodes; unlike pause this is a terminal phase and the reconciler only requeues to finish post
+// hooks and purge history.
 func (r *PatchPlanReconciler) ensureCancelledState(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) (bool, error) {
 	if !patchPlan.Spec.Cancelled {
 		return false, nil
