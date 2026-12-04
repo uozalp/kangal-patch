@@ -61,7 +61,7 @@ func testReconciler(t *testing.T, objs ...client.Object) *PatchPlanReconciler {
 			return []string{o.(*patchv1alpha1.PatchJob).Spec.PatchPlanRef}
 		}).
 		WithObjects(objs...).Build()
-	return &PatchPlanReconciler{Client: c, Scheme: s, Namespace: testNamespace}
+	return &PatchPlanReconciler{Client: c, APIReader: c, Scheme: s, Namespace: testNamespace}
 }
 
 func listJobNodes(t *testing.T, r *PatchPlanReconciler) []string {

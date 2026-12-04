@@ -95,7 +95,7 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 				break
 			}
 
-			busy, err := r.controlPlaneBusy(ctx, node)
+			busy, err := r.createPatchJobUnlessBusy(ctx, patchPlan, node, group.Name)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -108,9 +108,6 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 				break
 			}
 
-			if err := r.createPatchJob(ctx, patchPlan, node, group.Name); err != nil {
-				return ctrl.Result{}, err
-			}
 			activeLeases[group.Name]++
 			created++
 			if nodeutil.IsControlPlane(node) {
@@ -253,6 +250,20 @@ func lastCompletion(nodes []corev1.Node, jobsByNode map[string]*patchv1alpha1.Pa
 		}
 	}
 	return last
+}
+
+// createPatchJobUnlessBusy creates the node's PatchJob, or returns the control plane node that is
+// busy when the node is a control plane node and another one is being patched. Plans reconcile in
+// parallel, so the check and the create of a control plane node are serialized.
+func (r *PatchPlanReconciler) createPatchJobUnlessBusy(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, node *corev1.Node, group string) (string, error) {
+	if nodeutil.IsControlPlane(node) {
+		r.controlPlaneMu.Lock()
+		defer r.controlPlaneMu.Unlock()
+		if busy, err := r.controlPlaneBusy(ctx, node); err != nil || busy != "" {
+			return busy, err
+		}
+	}
+	return "", r.createPatchJob(ctx, patchPlan, node, group)
 }
 
 // createPatchJob creates the PatchJob of a node together with the Lease holding its concurrency slot.

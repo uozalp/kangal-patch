@@ -144,7 +144,8 @@ func (r *PatchPlanReconciler) controlPlaneBusy(ctx context.Context, node *corev1
 	}
 
 	var jobs patchv1alpha1.PatchJobList
-	if err := r.List(ctx, &jobs); err != nil {
+	// Uncached: a job another plan created a moment ago must be visible.
+	if err := r.APIReader.List(ctx, &jobs); err != nil {
 		return "", err
 	}
 	for i := range jobs.Items {

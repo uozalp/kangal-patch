@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -52,6 +53,8 @@ type PatchPlanReconciler struct {
 	PullImage imagePuller
 
 	prePulls prePullTracker
+	// controlPlaneMu serializes the "no other control plane node is busy" check with creating the job.
+	controlPlaneMu sync.Mutex
 }
 
 // JobCounts are the PatchJob outcomes of the unique nodes covered by the rollout.
