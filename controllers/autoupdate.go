@@ -47,7 +47,7 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 
 	if patchPlan.Spec.Cancelled {
 		var syncErr error
-		if approvalOn(spec) && r.Slack != nil {
+		if spec.SlackApprovalEnabled() && r.Slack != nil {
 			if syncErr = r.cancelApproval(ctx, patchPlan); syncErr == nil {
 				_, syncErr = r.syncApproval(ctx, patchPlan, false)
 			}
@@ -72,7 +72,7 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 		}
 	}
 
-	if approvalOn(spec) {
+	if spec.SlackApprovalEnabled() {
 		if msg := r.slackUnavailable(); msg != "" {
 			logger.Info("auto-update is waiting on Slack approval, which cannot run", "reason", msg)
 			err := r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, msg, nil)
@@ -133,7 +133,7 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 		childName = childPlanName(patchPlan, result.Target.Version.String())
 	}
 	childExists := slices.ContainsFunc(children.Items, func(c patchv1alpha1.PatchPlan) bool { return c.Name == childName })
-	if approvalOn(spec) {
+	if spec.SlackApprovalEnabled() {
 		announce := result.Target
 		if childExists {
 			announce = nil
@@ -148,9 +148,9 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 	message := "Up to date"
 	var createdPlan string
 	switch {
-	case result.Target != nil && approvalOn(spec) && childExists:
+	case result.Target != nil && spec.SlackApprovalEnabled() && childExists:
 		message = fmt.Sprintf("PatchPlan %s already exists but nodes still run Talos %s", childName, current)
-	case result.Target != nil && approvalOn(spec):
+	case result.Target != nil && spec.SlackApprovalEnabled():
 		message = fmt.Sprintf("Talos %s awaits approval in Slack", result.Target.Version)
 	case result.Target != nil:
 		version := result.Target.Version.String()
@@ -210,7 +210,7 @@ func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *pa
 	}
 
 	var exclude map[string]bool
-	if approvalOn(spec) && patchPlan.Status.AutoUpdate != nil {
+	if spec.SlackApprovalEnabled() && patchPlan.Status.AutoUpdate != nil {
 		exclude = slack.Excluded(patchPlan.Status.AutoUpdate.Approval)
 	}
 	return current, release.Select(releases, current, spec.Allow, spec.MinReleaseAge.Duration, time.Now(), exclude), nil

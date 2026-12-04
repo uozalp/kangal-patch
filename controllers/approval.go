@@ -18,9 +18,6 @@ const (
 	slackCallTimeout  = 30 * time.Second
 )
 
-// approvalOn reports whether this template needs Slack approval for new releases.
-func approvalOn(spec *patchv1alpha1.AutoUpdateSpec) bool { return spec.SlackApprovalEnabled() }
-
 // slackUnavailable explains why a plan with Slack approval cannot proceed, or returns "".
 func (r *PatchPlanReconciler) slackUnavailable() string {
 	if r.Slack != nil {
