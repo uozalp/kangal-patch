@@ -17,7 +17,6 @@ import (
 
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 	"github.com/uozalp/kangal-patch/internal/nodeutil"
-	"github.com/uozalp/kangal-patch/internal/patchutil"
 	"github.com/uozalp/kangal-patch/internal/release"
 	"github.com/uozalp/kangal-patch/internal/scheduling"
 	"github.com/uozalp/kangal-patch/internal/slack"
@@ -294,7 +293,7 @@ func (r *PatchPlanReconciler) updateTemplateStatus(ctx context.Context, patchPla
 	if equality.Semantic.DeepEqual(original.Status, patchPlan.Status) {
 		return nil
 	}
-	return patchutil.PatchStatus(ctx, r.Status(), original, patchPlan)
+	return r.Status().Patch(ctx, patchPlan, client.MergeFrom(original))
 }
 
 func phaseOrPending(phase patchv1alpha1.PatchPhase) patchv1alpha1.PatchPhase {

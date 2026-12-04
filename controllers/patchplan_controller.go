@@ -172,7 +172,7 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 	patchPlan.Status.TargetKubernetesVersion = patchPlan.Spec.Target.KubernetesVersion
 
 	if !equality.Semantic.DeepEqual(original.Status, patchPlan.Status) {
-		if err := patchutil.PatchStatus(ctx, r.Status(), original, patchPlan); err != nil {
+		if err := r.Status().Patch(ctx, patchPlan, client.MergeFrom(original)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -383,7 +383,7 @@ func (r *PatchPlanReconciler) setMessage(ctx context.Context, patchPlan *patchv1
 func (r *PatchPlanReconciler) updateStatus(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, mutate func(*patchv1alpha1.PatchPlanStatus)) error {
 	original := patchPlan.DeepCopy()
 	mutate(&patchPlan.Status)
-	return patchutil.PatchStatus(ctx, r.Status(), original, patchPlan)
+	return r.Status().Patch(ctx, patchPlan, client.MergeFrom(original))
 }
 
 // allNodesCompleted returns true if every node has a Completed PatchJob in jobsByNode.

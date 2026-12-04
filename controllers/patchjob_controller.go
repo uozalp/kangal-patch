@@ -321,7 +321,7 @@ func (r *PatchJobReconciler) patchStatus(ctx context.Context, original, modified
 	if modified.Status.Phase.IsTerminal() && modified.Status.CompletionTime == nil {
 		modified.Status.CompletionTime = &metav1.Time{Time: time.Now()}
 	}
-	return patchutil.PatchStatus(ctx, r.Status(), original, modified)
+	return r.Status().Patch(ctx, modified, client.MergeFrom(original))
 }
 
 // withTalos opens a Talos client and looks up the job's Node and its InternalIP, then runs fn.
