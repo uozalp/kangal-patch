@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,8 +127,18 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 		return ctrl.Result{RequeueAfter: min(interval, requeueAutoUpdateRetry)}, statusErr
 	}
 
+	// A release whose child plan already exists must not be announced again; nothing can be approved.
+	childName := ""
+	if result.Target != nil {
+		childName = childPlanName(patchPlan, result.Target.Version.String())
+	}
+	childExists := slices.ContainsFunc(children.Items, func(c patchv1alpha1.PatchPlan) bool { return c.Name == childName })
 	if approvalOn(spec) {
-		if err := r.announceRelease(ctx, patchPlan, result.Target, current); err != nil {
+		announce := result.Target
+		if childExists {
+			announce = nil
+		}
+		if err := r.announceRelease(ctx, patchPlan, announce, current); err != nil {
 			logger.Info("Slack announcement failed", "error", err.Error())
 			statusErr := r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, "Slack announcement failed: "+err.Error(), nil)
 			return ctrl.Result{RequeueAfter: requeueSlackRetry}, statusErr
@@ -137,6 +148,8 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 	message := "Up to date"
 	var createdPlan string
 	switch {
+	case result.Target != nil && approvalOn(spec) && childExists:
+		message = fmt.Sprintf("PatchPlan %s already exists but nodes still run Talos %s", childName, current)
 	case result.Target != nil && approvalOn(spec):
 		message = fmt.Sprintf("Talos %s awaits approval in Slack", result.Target.Version)
 	case result.Target != nil:
@@ -228,6 +241,10 @@ func (r *PatchPlanReconciler) lowestTalosVersion(ctx context.Context, patchPlan 
 	return lowest, nil
 }
 
+func childPlanName(parent *patchv1alpha1.PatchPlan, version string) string {
+	return fmt.Sprintf("%s-%s", parent.Name, version)
+}
+
 // createChildPlan creates the PatchPlan that rolls out version. The child deliberately has no owner
 // reference, so deleting the template leaves its plans and their PatchJobs in place. It reports
 // false if the plan already exists. A non-nil approvalMessage is the Slack release message, in whose thread the
@@ -235,7 +252,7 @@ func (r *PatchPlanReconciler) lowestTalosVersion(ctx context.Context, patchPlan 
 func (r *PatchPlanReconciler) createChildPlan(ctx context.Context, parent *patchv1alpha1.PatchPlan, version string, approvalMessage *patchv1alpha1.SlackMessageRef) (string, bool, error) {
 	child := &patchv1alpha1.PatchPlan{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   fmt.Sprintf("%s-%s", parent.Name, version),
+			Name:   childPlanName(parent, version),
 			Labels: map[string]string{patchv1alpha1.LabelParentPlan: parent.Name},
 		},
 		Spec: *parent.Spec.DeepCopy(),
