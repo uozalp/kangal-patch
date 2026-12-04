@@ -102,10 +102,6 @@ func NewClient(config *Config) (*Client, error) {
 
 // GetVersion retrieves the Talos version from a node
 func (c *Client) GetVersion(ctx context.Context, nodeName string) (string, error) {
-	if c.client == nil {
-		return "", fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -126,10 +122,6 @@ func (c *Client) GetVersion(ctx context.Context, nodeName string) (string, error
 // CheckConnection verifies the configured endpoints are reachable and accept the client
 // credentials, without targeting a specific node.
 func (c *Client) CheckConnection(ctx context.Context) error {
-	if c.client == nil {
-		return fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 
@@ -144,10 +136,6 @@ func (c *Client) CheckConnection(ctx context.Context) error {
 // which also covers the Talos upgrade call (both need os:admin). It sends an empty dry-run request,
 // so nothing is applied; any other outcome, including the config being rejected, means the role is fine.
 func (c *Client) CheckAdminRole(ctx context.Context, nodeName string) error {
-	if c.client == nil {
-		return fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -164,10 +152,6 @@ func (c *Client) CheckAdminRole(ctx context.Context, nodeName string) error {
 // GetSchematicID returns the factory schematic ID the node is currently running, or an empty
 // string if the node was not installed from a factory image.
 func (c *Client) GetSchematicID(ctx context.Context, nodeName string) (string, error) {
-	if c.client == nil {
-		return "", fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -192,10 +176,6 @@ func (c *Client) GetSchematicID(ctx context.Context, nodeName string) (string, e
 
 // Upgrade initiates an OS upgrade on a node
 func (c *Client) Upgrade(ctx context.Context, nodeName, image string) error {
-	if c.client == nil {
-		return fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -244,10 +224,6 @@ func controlPlanePatch(apiServerImage, controllerManagerImage, schedulerImage st
 // patchMachineConfig applies a strategic merge patch to a node's machine config without a reboot.
 // Strategic merge (unlike JSON6902) also works on multi-document machine configs.
 func (c *Client) patchMachineConfig(ctx context.Context, nodeName, patch string) error {
-	if c.client == nil {
-		return fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -293,10 +269,6 @@ func (c *Client) patchMachineConfig(ctx context.Context, nodeName, patch string)
 
 // MachineUnready returns why Talos does not report the node running and ready, or "" when it does.
 func (c *Client) MachineUnready(ctx context.Context, nodeName string) (string, error) {
-	if c.client == nil {
-		return "", fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
@@ -327,9 +299,6 @@ func (c *Client) MachineUnready(ctx context.Context, nodeName string) (string, e
 // a leader, no errors and is not a learner, and the member list holds exactly one voting member per
 // control plane node. A node that does not answer counts as unhealthy, not as an error.
 func (c *Client) EtcdUnhealthy(ctx context.Context, controlPlaneNodes []string) (string, error) {
-	if c.client == nil {
-		return "", fmt.Errorf("client not initialized")
-	}
 	if len(controlPlaneNodes) == 0 {
 		return "", nil
 	}
@@ -396,10 +365,6 @@ var ErrImageAPIUnsupported = errors.New("node has no Talos image pull API (Talos
 // for its installer image. The pull is aborted when no progress arrives for stall; ctx bounds the
 // whole pull.
 func (c *Client) PullImage(ctx context.Context, nodeName, image string, stall time.Duration) error {
-	if c.client == nil {
-		return fmt.Errorf("client not initialized")
-	}
-
 	ctx, cancel := context.WithCancelCause(client.WithNode(ctx, nodeName))
 	defer cancel(nil)
 	stalled := fmt.Errorf("no pull progress for %s", stall)
