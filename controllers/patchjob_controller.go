@@ -560,19 +560,31 @@ func (r *PatchJobReconciler) waitForReboot(ctx context.Context, patchJob *patchv
 			return ctrl.Result{RequeueAfter: requeueAfter}, nil
 		}
 
-		// Check if upgrade succeeded
-		if currentVersion != patchJob.Status.TargetTalosVersion {
-			// A new boot ID with the old version means the node rebooted into the previous partition
+		// Check if upgrade succeeded; a schematic-only upgrade keeps the version, so the schematic must match too
+		target := patchJob.Spec.Target
+		schematicID := ""
+		if checksSchematic(target) {
+			if schematicID, err = talosClient.GetSchematicID(ctx, nodeAddr); err != nil {
+				return r.retryOrFail(ctx, original, patchJob, "failed to detect node schematic ID", err)
+			}
+		}
+		if needsTalosUpgrade(target, currentVersion, schematicID) {
+			running, want := currentVersion, patchJob.Status.TargetTalosVersion
+			if checksSchematic(target) {
+				running = fmt.Sprintf("%s (schematic %q)", running, schematicID)
+				want = fmt.Sprintf("%s (schematic %q)", want, target.SchematicID)
+			}
+			// A new boot ID with the old version/schematic means the node rebooted into the previous partition
 			bootID := patchJob.Status.PreUpgradeBootID
 			if bootID != "" && node.Status.NodeInfo.BootID != bootID {
 				return r.failJob(ctx, original, patchJob, "upgrade rolled back",
 					fmt.Errorf("node rebooted but is running %s, want %s; node left cordoned, verify it and uncordon manually",
-						currentVersion, patchJob.Status.TargetTalosVersion))
+						running, want))
 			}
 			if timedOut {
 				return r.failJob(ctx, original, patchJob, "node did not reach target version",
 					fmt.Errorf("running %s, want %s after %s; node left cordoned, verify it and uncordon manually",
-						currentVersion, patchJob.Status.TargetTalosVersion, rebootTimeout))
+						running, want, rebootTimeout))
 			}
 			logger.Info("node responsive but upgrade not complete yet",
 				"node", patchJob.Spec.NodeName,

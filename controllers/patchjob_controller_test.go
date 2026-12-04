@@ -296,6 +296,31 @@ func TestPatchJobRebootingFailures(t *testing.T) {
 	}
 }
 
+func TestPatchJobSchematicRollbackFails(t *testing.T) {
+	const want = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	h := newJobHarness(t, "v1.11.0")
+	h.talos.schematic = "a1a1" // node fell back to the old partition: right version, old schematic
+	j := h.job()
+	j.Spec.Target = patchv1alpha1.TargetSpec{TalosVersion: "v1.11.0", Source: "factory", Installer: "metal", SchematicID: want}
+	if err := h.r.Update(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	h.step() // init
+	j = h.job()
+	j.Status.Phase = patchv1alpha1.PatchJobPhaseRebooting
+	j.Status.PreUpgradeBootID = "boot-1"
+	j.Status.RebootStartTime = &metav1.Time{Time: time.Now()}
+	if err := h.r.Status().Update(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	h.rebooted("boot-2")
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseFailed)
+	if msg := h.job().Status.Message; !strings.Contains(msg, "upgrade rolled back") {
+		t.Fatalf("message %q does not mention rollback", msg)
+	}
+}
+
 func TestPatchJobDrainTimesOutWhenPodsRemain(t *testing.T) {
 	stuck := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "stuck", Namespace: "default", Finalizers: []string{"test/hold"}, OwnerReferences: managedBy},
