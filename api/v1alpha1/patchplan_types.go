@@ -263,7 +263,8 @@ type PatchPlanSpec struct {
 
 	// RespectPDBs indicates whether to respect PodDisruptionBudgets during node drain
 	// +kubebuilder:default=true
-	RespectPDBs bool `json:"respectPDBs,omitempty"`
+	// +optional
+	RespectPDBs bool `json:"respectPDBs"`
 
 	// EvictUnmanagedPods allows the drain to evict pods that have no controller (bare pods). They are
 	// deleted for good; without this the drain refuses and the PatchJob fails.
@@ -773,7 +774,7 @@ type TalosConfig struct {
 	// +kubebuilder:default=14
 	// +kubebuilder:validation:Minimum=0
 	// +optional
-	CertExpiryWarningDays int32 `json:"certExpiryWarningDays,omitempty"`
+	CertExpiryWarningDays int32 `json:"certExpiryWarningDays"`
 }
 
 // SecretReference contains a reference to a Secret
