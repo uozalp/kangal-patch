@@ -201,8 +201,8 @@ func NextMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (time.
 	var nextWindow time.Time
 	found := false
 
-	// Check each window for the next 7 days
-	for i := range 7 {
+	// Look 8 days ahead so a weekly window that closed earlier today is found again next week.
+	for i := range 8 {
 		checkDate := now.AddDate(0, 0, i)
 
 		// Skip excluded dates
@@ -233,7 +233,7 @@ func NextMaintenanceWindow(spec *v1alpha1.MaintenanceSpec, now time.Time) (time.
 	}
 
 	if !found {
-		return time.Time{}, fmt.Errorf("no maintenance window found in the next 7 days")
+		return time.Time{}, fmt.Errorf("no maintenance window found in the next 8 days")
 	}
 
 	return nextWindow, nil

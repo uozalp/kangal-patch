@@ -55,6 +55,18 @@ func TestNextMaintenanceWindow(t *testing.T) {
 	}
 }
 
+func TestNextMaintenanceWindowWeeklyWindowJustClosed(t *testing.T) {
+	spec := &v1alpha1.MaintenanceSpec{Windows: []v1alpha1.MaintenanceWindow{{Days: []string{"Mon"}, StartTime: "09:00", EndTime: "10:00"}}}
+	now, _ := time.Parse(time.RFC3339, "2026-10-12T10:00:00Z") // Monday, window just closed
+	got, err := NextMaintenanceWindow(spec, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := time.Parse(time.RFC3339, "2026-10-19T09:00:00Z"); !got.Equal(want) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
 func TestNextMaintenanceWindowWithoutWindowsSkipsExcludedDates(t *testing.T) {
 	spec := &v1alpha1.MaintenanceSpec{ExcludeDates: []string{"2026-10-12", "2026-10-13"}}
 	now, _ := time.Parse(time.RFC3339, "2026-10-12T08:00:00Z")
