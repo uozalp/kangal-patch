@@ -344,14 +344,8 @@ func (c *Client) EtcdUnhealthy(ctx context.Context, controlPlaneNodes []string) 
 		if len(resp.Messages) == 0 || resp.Messages[0].MemberStatus == nil {
 			return "etcd status on " + node + ": empty response", nil
 		}
-		st := resp.Messages[0].MemberStatus
-		switch {
-		case len(st.Errors) > 0:
-			return fmt.Sprintf("etcd on %s reports errors: %s", node, strings.Join(st.Errors, "; ")), nil
-		case st.IsLearner:
-			return "etcd on " + node + " is still a learner", nil
-		case st.Leader == 0:
-			return "etcd on " + node + " sees no leader", nil
+		if why := etcdMemberProblem(node, resp.Messages[0].MemberStatus); why != "" {
+			return why, nil
 		}
 	}
 
@@ -364,17 +358,34 @@ func (c *Client) EtcdUnhealthy(ctx context.Context, controlPlaneNodes []string) 
 	if len(resp.Messages) == 0 {
 		return "etcd member list: empty response", nil
 	}
-	voting := 0
-	for _, m := range resp.Messages[0].Members {
+	return etcdMembersProblem(resp.Messages[0].Members, len(controlPlaneNodes)), nil
+}
+
+// etcdMemberProblem returns why one node's etcd status is unhealthy, or "" when it is fine.
+func etcdMemberProblem(node string, st *machineapi.EtcdMemberStatus) string {
+	switch {
+	case len(st.Errors) > 0:
+		return fmt.Sprintf("etcd on %s reports errors: %s", node, strings.Join(st.Errors, "; "))
+	case st.IsLearner:
+		return "etcd on " + node + " is still a learner"
+	case st.Leader == 0:
+		return "etcd on " + node + " sees no leader"
+	}
+	return ""
+}
+
+// etcdMembersProblem returns why the member list is unhealthy, or "" when it holds exactly one
+// voting member per control plane node.
+func etcdMembersProblem(members []*machineapi.EtcdMember, controlPlaneNodes int) string {
+	for _, m := range members {
 		if m.IsLearner {
-			return "etcd member " + m.Hostname + " is still a learner", nil
+			return "etcd member " + m.Hostname + " is still a learner"
 		}
-		voting++
 	}
-	if voting != len(controlPlaneNodes) {
-		return fmt.Sprintf("etcd has %d voting member(s), want one per control plane node (%d)", voting, len(controlPlaneNodes)), nil
+	if len(members) != controlPlaneNodes {
+		return fmt.Sprintf("etcd has %d voting member(s), want one per control plane node (%d)", len(members), controlPlaneNodes)
 	}
-	return "", nil
+	return ""
 }
 
 // ErrImageAPIUnsupported is returned by PullImage when the node's Talos has no image service API

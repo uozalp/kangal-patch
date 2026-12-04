@@ -224,3 +224,46 @@ func TestCheckAdminRole(t *testing.T) {
 		})
 	}
 }
+
+func TestEtcdMemberProblem(t *testing.T) {
+	tests := map[string]struct {
+		st   *machineapi.EtcdMemberStatus
+		want string
+	}{
+		"healthy":   {&machineapi.EtcdMemberStatus{Leader: 1}, ""},
+		"errors":    {&machineapi.EtcdMemberStatus{Leader: 1, Errors: []string{"boom"}}, "reports errors"},
+		"learner":   {&machineapi.EtcdMemberStatus{Leader: 1, IsLearner: true}, "learner"},
+		"no leader": {&machineapi.EtcdMemberStatus{}, "no leader"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := etcdMemberProblem("cp1", tc.st)
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want containing %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEtcdMembersProblem(t *testing.T) {
+	voter := &machineapi.EtcdMember{Hostname: "cp1"}
+	learner := &machineapi.EtcdMember{Hostname: "cp2", IsLearner: true}
+	tests := map[string]struct {
+		members []*machineapi.EtcdMember
+		nodes   int
+		want    string
+	}{
+		"healthy":      {[]*machineapi.EtcdMember{voter, voter, voter}, 3, ""},
+		"learner":      {[]*machineapi.EtcdMember{voter, learner, voter}, 3, "learner"},
+		"missing":      {[]*machineapi.EtcdMember{voter, voter}, 3, "2 voting"},
+		"stale member": {[]*machineapi.EtcdMember{voter, voter, voter, voter}, 3, "4 voting"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := etcdMembersProblem(tc.members, tc.nodes)
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want containing %q", got, tc.want)
+			}
+		})
+	}
+}
