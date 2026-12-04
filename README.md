@@ -865,6 +865,7 @@ Talos does not reliably support jumping several minor versions in one upgrade. A
 reboots, but it boots back into the *old* partition and no error is reported. The `PatchJob` then
 appears stuck waiting for a target version that never arrives.
 
+The preflight checks warn when the target is more than one Talos minor ahead of a node, but do not block it.
 If you are multiple minor versions behind, upgrade in stages. For example `v1.11.x` → `v1.13.10` → `v1.14.0`:
 
 ```bash
@@ -909,6 +910,13 @@ check the Talos support matrix for the Talos version your nodes run:
 This table goes stale with every release; the linked matrices are authoritative. The
 [preflight checks](#preflight-checks) reject a `target.kubernetesVersion` outside the range of a
 built-in copy of this table. Talos versions newer than the built-in table are not checked.
+
+### Upgrading across multiple Kubernetes versions
+
+Kubernetes does not allow the API server to skip a minor version. The preflight checks reject a
+`target.kubernetesVersion` that is more than one minor ahead of a control plane node, or more than three
+minors ahead of a worker's kubelet (the maximum
+[version skew](https://kubernetes.io/releases/version-skew-policy/)). Upgrade one minor at a time.
 
 ## Configuration Reference
 

@@ -44,6 +44,7 @@ const (
 	reasonControlPlaneQuorum         = "ControlPlaneQuorumRisk"
 	reasonKubeletNewerThanAPIServer  = "KubeletNewerThanAPIServer"
 	reasonDowngrade                  = "DowngradeNotSupported"
+	reasonVersionJump                = "VersionJumpTooLarge"
 	reasonInvalidLabelValue          = "InvalidLabelValue"
 )
 
@@ -76,6 +77,7 @@ func (p *preflightResult) pass(format string, args ...any) {
 // nodeProbe is what the Talos API and the Kubernetes Node reported for a single node.
 type nodeProbe struct {
 	node              string
+	controlPlane      bool
 	version           string
 	kubernetesVersion string
 	schematicID       string
@@ -186,6 +188,7 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	probes := r.checkTalosNodes(ctx, patchPlan, targetNodes, res)
 
 	checkNoDowngrade(patchPlan.Spec.Target, probes, res)
+	checkVersionJumps(patchPlan.Spec.Target, probes, res)
 	checkTalosImages(ctx, patchPlan.Spec.Target, probes, res)
 	checkKubernetesImages(ctx, patchPlan.Spec.Target, res)
 	checkVersionCompatibility(ctx, patchPlan.Spec.Target, probes, res)
@@ -504,7 +507,7 @@ func probeNode(ctx context.Context, talosClient *talos.Client, node *corev1.Node
 	ctx, cancel := context.WithTimeout(ctx, preflightCallTimeout)
 	defer cancel()
 
-	probe := nodeProbe{node: node.Name, kubernetesVersion: node.Status.NodeInfo.KubeletVersion}
+	probe := nodeProbe{node: node.Name, controlPlane: nodeutil.IsControlPlane(node), kubernetesVersion: node.Status.NodeInfo.KubeletVersion}
 	if probe.version, err = talosClient.GetVersion(ctx, addr); err != nil {
 		return nodeProbe{}, err
 	}
@@ -550,6 +553,59 @@ func checkNoDowngrade(target patchv1alpha1.TargetSpec, probes []nodeProbe, res *
 	if len(k8sOlder) > 0 {
 		res.fail(reasonDowngrade, "target Kubernetes %s is older than the running version on: %s; Kubernetes downgrades are never allowed",
 			target.KubernetesVersion, truncatedList(k8sOlder, preflightMaxNamesInMessages))
+	}
+}
+
+const (
+	maxControlPlaneMinorJump = 1 // kube-apiserver must not skip a minor version
+	maxKubeletMinorSkew      = 3 // kubelet may trail kube-apiserver by up to three minors
+)
+
+// minorsAhead returns how many minor versions target is ahead of current; unparsable versions give 0.
+// shortcut: the major version is ignored, fine for Kubernetes 1.x and Talos 1.x.
+func minorsAhead(current, target string) int {
+	c, err := release.ParseVersion(current)
+	if err != nil {
+		return 0
+	}
+	t, err := release.ParseVersion(target)
+	if err != nil {
+		return 0
+	}
+	return int(t.Minor()) - int(c.Minor())
+}
+
+// checkVersionJumps fails a Kubernetes target that skips a minor on a control plane node or leaves a worker's
+// kubelet more than three minors behind (https://kubernetes.io/releases/version-skew-policy/), and warns when
+// Talos would skip a minor, since Talos only tests upgrades between adjacent minors.
+func checkVersionJumps(target patchv1alpha1.TargetSpec, probes []nodeProbe, res *preflightResult) {
+	var talosJump, controlPlaneJump, workerJump []string
+	for _, p := range probes {
+		if target.TalosVersion != "" && minorsAhead(p.version, target.TalosVersion) > 1 {
+			talosJump = append(talosJump, fmt.Sprintf("%s (%s)", p.node, p.version))
+		}
+		if target.KubernetesVersion == "" {
+			continue
+		}
+		jump := minorsAhead(p.kubernetesVersion, target.KubernetesVersion)
+		switch {
+		case p.controlPlane && jump > maxControlPlaneMinorJump:
+			controlPlaneJump = append(controlPlaneJump, fmt.Sprintf("%s (%s)", p.node, p.kubernetesVersion))
+		case !p.controlPlane && jump > maxKubeletMinorSkew:
+			workerJump = append(workerJump, fmt.Sprintf("%s (%s)", p.node, p.kubernetesVersion))
+		}
+	}
+	if len(talosJump) > 0 {
+		res.pass("WARNING: target Talos %s is more than one minor ahead of: %s; Talos only tests adjacent minors and a skipped upgrade can silently boot the old partition, upgrade in stages",
+			target.TalosVersion, truncatedList(talosJump, preflightMaxNamesInMessages))
+	}
+	if len(controlPlaneJump) > 0 {
+		res.fail(reasonVersionJump, "target Kubernetes %s is more than one minor ahead of control plane node(s): %s; the API server cannot skip minor versions, upgrade one minor at a time",
+			target.KubernetesVersion, truncatedList(controlPlaneJump, preflightMaxNamesInMessages))
+	}
+	if len(workerJump) > 0 {
+		res.fail(reasonVersionJump, "target Kubernetes %s is more than three minors ahead of worker node(s): %s; a kubelet may trail the API server by at most three minors",
+			target.KubernetesVersion, truncatedList(workerJump, preflightMaxNamesInMessages))
 	}
 }
 

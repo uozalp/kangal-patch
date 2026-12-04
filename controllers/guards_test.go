@@ -85,6 +85,36 @@ func TestCheckNoDowngradeOptInIsTalosOnly(t *testing.T) {
 	}
 }
 
+func TestCheckVersionJumps(t *testing.T) {
+	probes := []nodeProbe{
+		{node: "cp", controlPlane: true, version: "v1.11.0", kubernetesVersion: "v1.33.0"},
+		{node: "w", version: "v1.11.0", kubernetesVersion: "v1.30.0"},
+	}
+	for _, tc := range []struct {
+		name         string
+		target       patchv1alpha1.TargetSpec
+		wantFailures int
+		wantWarning  bool
+	}{
+		{"worker exactly three behind", patchv1alpha1.TargetSpec{KubernetesVersion: "v1.33.0"}, 0, false},
+		{"worker four behind", patchv1alpha1.TargetSpec{KubernetesVersion: "v1.34.0"}, 1, false},
+		{"control plane skips a minor, worker five behind", patchv1alpha1.TargetSpec{KubernetesVersion: "v1.35.0"}, 2, false},
+		{"talos skips a minor", patchv1alpha1.TargetSpec{TalosVersion: "v1.13.0"}, 0, true},
+		{"talos adjacent minor", patchv1alpha1.TargetSpec{TalosVersion: "v1.12.0"}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := &preflightResult{}
+			checkVersionJumps(tc.target, probes, res)
+			if len(res.failures) != tc.wantFailures {
+				t.Fatalf("failures = %+v", res.failures)
+			}
+			if got := len(res.passed) > 0; got != tc.wantWarning {
+				t.Fatalf("warning = %v, want %v: %v", got, tc.wantWarning, res.passed)
+			}
+		})
+	}
+}
+
 func TestPatchJobDowngradeRules(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
