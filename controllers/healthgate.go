@@ -28,11 +28,7 @@ func (r *PatchJobReconciler) waitForHealthGate(ctx context.Context, patchJob *pa
 	original := patchJob.DeepCopy()
 	postReboot := patchJob.Status.Phase == patchv1alpha1.PatchJobPhasePostRebootHealth
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string) (ctrl.Result, error) {
-		patchPlan, err := r.getPatchPlan(ctx, patchJob)
-		if err != nil {
-			return r.retryOrFail(ctx, original, patchJob, "failed to get PatchPlan", err)
-		}
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, patchPlan *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		etcd, timeout := patchPlan.HealthGateFor(patchJob.Spec.Group)
 
 		if patchJob.Status.HealthGateStartTime == nil {

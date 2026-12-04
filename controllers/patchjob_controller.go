@@ -164,7 +164,7 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 	original := patchJob.DeepCopy()
 	patchJob.Status.StartTime = &metav1.Time{Time: time.Now()}
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string) (ctrl.Result, error) {
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, _ *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		// Get current Talos and Kubernetes versions from the node
 		currentTalosVersion, err := talosClient.GetVersion(ctx, nodeAddr)
 		if err != nil {
@@ -324,10 +324,16 @@ func (r *PatchJobReconciler) patchStatus(ctx context.Context, original, modified
 	return r.Status().Patch(ctx, modified, client.MergeFrom(original))
 }
 
-// withTalos opens a Talos client and looks up the job's Node and its InternalIP, then runs fn.
-// Failures in this setup go through retryOrFail/failJob; the client is closed when fn returns.
-func (r *PatchJobReconciler) withTalos(ctx context.Context, original, patchJob *patchv1alpha1.PatchJob, fn func(c talosAPI, node *corev1.Node, addr string) (ctrl.Result, error)) (ctrl.Result, error) {
-	talosConfig, err := r.getTalosConfig(ctx, patchJob)
+// withTalos loads the parent PatchPlan, opens a Talos client and looks up the job's Node and its
+// InternalIP, then runs fn. Failures in this setup go through retryOrFail/failJob; the client is
+// closed when fn returns.
+func (r *PatchJobReconciler) withTalos(ctx context.Context, original, patchJob *patchv1alpha1.PatchJob, fn func(c talosAPI, node *corev1.Node, addr string, plan *patchv1alpha1.PatchPlan) (ctrl.Result, error)) (ctrl.Result, error) {
+	patchPlan, err := r.getPatchPlan(ctx, patchJob)
+	if err != nil {
+		return r.retryOrFail(ctx, original, patchJob, "failed to get PatchPlan", err)
+	}
+
+	talosConfig, err := resolveTalosConfig(ctx, r.Client, r.Namespace, patchPlan)
 	if err != nil {
 		return r.retryOrFail(ctx, original, patchJob, "failed to get Talos config", err)
 	}
@@ -352,7 +358,7 @@ func (r *PatchJobReconciler) withTalos(ctx context.Context, original, patchJob *
 		return r.retryOrFail(ctx, original, patchJob, "failed to resolve node address", err)
 	}
 
-	return fn(talosClient, &node, nodeAddr)
+	return fn(talosClient, &node, nodeAddr, patchPlan)
 }
 
 // getPatchPlan retrieves the parent PatchPlan.
@@ -367,16 +373,6 @@ func (r *PatchJobReconciler) getPatchPlan(ctx context.Context, patchJob *patchv1
 	}
 
 	return &patchPlan, nil
-}
-
-// getTalosConfig retrieves Talos configuration from the parent PatchPlan.
-func (r *PatchJobReconciler) getTalosConfig(ctx context.Context, patchJob *patchv1alpha1.PatchJob) (*talos.Config, error) {
-	patchPlan, err := r.getPatchPlan(ctx, patchJob)
-	if err != nil {
-		return nil, err
-	}
-
-	return resolveTalosConfig(ctx, r.Client, r.Namespace, patchPlan)
 }
 
 // drainTimeout returns the plan's drain timeout, or the default when unset.
@@ -491,7 +487,7 @@ func (r *PatchJobReconciler) startUpgrade(ctx context.Context, patchJob *patchv1
 	logger := log.FromContext(ctx)
 	original := patchJob.DeepCopy()
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string) (ctrl.Result, error) {
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, _ *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		var err error
 		target := patchJob.Spec.Target
 		nodeSchematicID := ""
@@ -540,12 +536,7 @@ func (r *PatchJobReconciler) waitForReboot(ctx context.Context, patchJob *patchv
 	logger := log.FromContext(ctx)
 	original := patchJob.DeepCopy()
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string) (ctrl.Result, error) {
-		patchPlan, err := r.getPatchPlan(ctx, patchJob)
-		if err != nil {
-			return r.retryOrFail(ctx, original, patchJob, "failed to get PatchPlan", err)
-		}
-
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, patchPlan *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		// Jobs that entered Rebooting before the start time was recorded get a fresh timeout window
 		if patchJob.Status.RebootStartTime == nil {
 			patchJob.Status.RebootStartTime = &metav1.Time{Time: time.Now()}
@@ -663,7 +654,7 @@ func (r *PatchJobReconciler) startKubernetesUpgrade(ctx context.Context, patchJo
 	logger := log.FromContext(ctx)
 	original := patchJob.DeepCopy()
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string) (ctrl.Result, error) {
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, _ *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		kubernetesVersion := patchJob.Spec.Target.KubernetesVersion
 
 		if nodeutil.IsControlPlane(node) {
