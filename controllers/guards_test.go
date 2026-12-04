@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 	"github.com/uozalp/kangal-patch/internal/patchutil"
@@ -195,6 +196,37 @@ func TestCheckConflictingPlansFailsOnlyAgainstBlockingPlans(t *testing.T) {
 	mine := testPlan(patchv1alpha1.PatchPlanSpec{})
 	mine.Name = "mine"
 	mine.CreationTimestamp = metav1.NewTime(now)
+	preHooks := testPlan(patchv1alpha1.PatchPlanSpec{})
+	preHooks.Name = "prehooks"
+	preHooks.Status.Phase = patchv1alpha1.PatchPhasePreHooks
+	failedBusy := testPlan(patchv1alpha1.PatchPlanSpec{})
+	failedBusy.Name = "failed-busy"
+	failedBusy.Status.Phase = patchv1alpha1.PatchPhaseFailed
+	busyJob := jobFor("n1", "", patchv1alpha1.PatchJobPhaseRebooting)
+	busyJob.Name, busyJob.Spec.PatchPlanRef = "failed-busy-n1", "failed-busy"
+	failedIdle := testPlan(patchv1alpha1.PatchPlanSpec{})
+	failedIdle.Name = "failed-idle"
+	failedIdle.Status.Phase = patchv1alpha1.PatchPhaseFailed
+
+	// Each plan alone on the node: only blocking ones conflict.
+	for _, tc := range []struct {
+		other *patchv1alpha1.PatchPlan
+		jobs  []client.Object
+		want  int
+	}{
+		{preHooks, nil, 1},
+		{failedBusy, []client.Object{busyJob}, 1},
+		{failedIdle, nil, 0},
+	} {
+		r := testReconciler(t, append([]client.Object{&node, tc.other}, tc.jobs...)...)
+		res := &preflightResult{}
+		if err := r.checkConflictingPlans(context.Background(), mine, []corev1.Node{node}, res); err != nil {
+			t.Fatal(err)
+		}
+		if len(res.failures) != tc.want {
+			t.Errorf("%s (%s): failures = %+v, want %d", tc.other.Name, tc.other.Status.Phase, res.failures, tc.want)
+		}
+	}
 
 	r := testReconciler(t, &node, running, finished)
 

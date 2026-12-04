@@ -276,7 +276,7 @@ func checkKubeletSkew(targetVersion, apiServerVersion string, res *preflightResu
 // simultaneously applied plans proceeds.
 func blocksPlan(other, plan *patchv1alpha1.PatchPlan) bool {
 	switch other.Status.Phase {
-	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
+	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
 		return true
 	case "", patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePreflighting:
 		if !other.CreationTimestamp.Equal(&plan.CreationTimestamp) {
@@ -285,6 +285,14 @@ func blocksPlan(other, plan *patchv1alpha1.PatchPlan) bool {
 		return other.Name < plan.Name
 	}
 	return false
+}
+
+func (r *PatchPlanReconciler) hasUnfinishedJobs(ctx context.Context, planName string) (bool, error) {
+	jobs, err := r.listPatchJobs(ctx, planName)
+	if err != nil {
+		return false, fmt.Errorf("failed to list PatchJobs of %s: %w", planName, err)
+	}
+	return slices.ContainsFunc(jobs, func(j patchv1alpha1.PatchJob) bool { return !j.Status.Phase.IsTerminal() }), nil
 }
 
 // checkConflictingPlans fails if another active PatchPlan targets any of the same nodes.
@@ -306,7 +314,14 @@ func (r *PatchPlanReconciler) checkConflictingPlans(ctx context.Context, patchPl
 			continue
 		}
 		if !blocksPlan(other, patchPlan) {
-			continue
+			// A failed or cancelled plan stops scheduling, but its PatchJobs keep patching their nodes
+			busy, err := r.hasUnfinishedJobs(ctx, other.Name)
+			if err != nil {
+				return err
+			}
+			if !busy {
+				continue
+			}
 		}
 
 		nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, other.Spec.NodeSelector)
