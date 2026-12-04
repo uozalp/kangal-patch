@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -43,6 +44,7 @@ const (
 	reasonControlPlaneQuorum         = "ControlPlaneQuorumRisk"
 	reasonKubeletNewerThanAPIServer  = "KubeletNewerThanAPIServer"
 	reasonDowngrade                  = "DowngradeNotSupported"
+	reasonInvalidLabelValue          = "InvalidLabelValue"
 )
 
 const (
@@ -165,6 +167,7 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	}
 
 	checkHealthCheckExpressions(&patchPlan.Spec, res)
+	checkLabelValues(patchPlan.Name, names, res)
 	checkUpgradeOrder(patchPlan.Spec.Target, rollout, res)
 	r.checkAPIServerSkew(patchPlan.Spec.Target, rollout, res)
 	if err := rollout.CheckControlPlaneQuorum(); err != nil {
@@ -219,6 +222,16 @@ func describeRollout(rollout *scheduling.Rollout) string {
 		parts[i] = fmt.Sprintf("%s: %d node(s), concurrency %d", g.Name, len(g.Nodes), g.Concurrency)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// checkLabelValues rejects a plan or node name that can't be a label value: both are set as labels on
+// PatchJobs, Leases and hook Jobs, so creating them would fail on every reconcile.
+func checkLabelValues(planName string, nodeNames []string, res *preflightResult) {
+	for _, name := range append([]string{planName}, nodeNames...) {
+		if msgs := validation.IsValidLabelValue(name); len(msgs) > 0 {
+			res.fail(reasonInvalidLabelValue, "name %q is not usable as a label value: %s", name, strings.Join(msgs, "; "))
+		}
+	}
 }
 
 // checkUpgradeOrder rejects a strategy.order that can't carry the requested upgrade. A Kubernetes

@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,21 @@ func TestIsDowngrade(t *testing.T) {
 		if got := isDowngrade(tc.current, tc.target); got != tc.want {
 			t.Errorf("isDowngrade(%q, %q) = %v, want %v", tc.current, tc.target, got, tc.want)
 		}
+	}
+}
+
+func TestCheckLabelValues(t *testing.T) {
+	res := &preflightResult{}
+	checkLabelValues("plan-v1.14.10", []string{"node-1"}, res)
+	if len(res.failures) != 0 {
+		t.Fatalf("valid names failed: %+v", res.failures)
+	}
+
+	long := strings.Repeat("a", 64)
+	res = &preflightResult{}
+	checkLabelValues(long, []string{"node-1", long}, res)
+	if len(res.failures) != 2 || res.failures[0].reason != reasonInvalidLabelValue {
+		t.Fatalf("failures = %+v", res.failures)
 	}
 }
 
