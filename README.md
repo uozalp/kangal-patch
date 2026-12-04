@@ -124,7 +124,7 @@ node still has volumes attached.
 
 ```bash
 helm install kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch \
-  --version 0.2.0 \
+  --version 0.3.0 \
   --namespace kangal-patch \
   --create-namespace
 ```

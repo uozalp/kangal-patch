@@ -2,8 +2,8 @@ apiVersion: v2
 name: kangal-patch
 description: A Kubernetes operator for orchestrating Talos Linux cluster upgrades.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 keywords:
   - talos
   - kubernetes

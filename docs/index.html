@@ -318,7 +318,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
       <div class="code has-copy">
         <button class="copy" type="button" aria-label="Copy install command">Copy</button>
 <pre><code data-lang="bash">helm install kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch \
-  --version 0.2.0 \
+  --version 0.3.0 \
   --namespace kangal-patch \
   --create-namespace</code></pre>
       </div>
@@ -502,7 +502,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
             <div class="code has-copy">
               <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="bash">helm install kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch \
-  --version 0.2.0 \
+  --version 0.3.0 \
   --namespace kangal-patch \
   --create-namespace</code></pre>
             </div>
@@ -737,7 +737,7 @@ helm upgrade kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch --reuse-values 
   --set 'slack.approvers={U0123456789,U0987654321}' \
   --set slack.requiredApprovals=2</code></pre>
         </div>
-        <p class="footnote">Slack approval is newer than release 0.2.0 and needs the next release of the operator and chart. The operator connects out to Slack with Socket Mode, so it needs no public endpoint. The full setup, including kubectl, is in the <a href="https://github.com/uozalp/kangal-patch#slack-approval">Slack approval guide</a>.</p>
+        <p class="footnote">Slack approval needs release 0.3.0 or later of the operator and chart. The operator connects out to Slack with Socket Mode, so it needs no public endpoint. The full setup, including kubectl, is in the <a href="https://github.com/uozalp/kangal-patch#slack-approval">Slack approval guide</a>.</p>
       </div>
 
       <div role="tabpanel">
