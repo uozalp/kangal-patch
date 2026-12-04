@@ -843,11 +843,13 @@ spec:
                           type: boolean
                         onTimeout:
                           description: |-
-                            OnTimeout is Fail (the PatchJob fails, counted by failurePolicy) or Continue (upgrade anyway
-                            and record a warning Event). Default Fail.
+                            OnTimeout is Fail (the PatchJob fails, counted by failurePolicy), Continue (upgrade anyway
+                            and record a warning Event) or ContinueIfOrphaned (continue only when no pod left on the node
+                            uses the remaining volumes, otherwise fail). Default Fail.
                           enum:
                           - Fail
                           - Continue
+                          - ContinueIfOrphaned
                           type: string
                         timeout:
                           description: Timeout is the longest a drained node waits
@@ -1863,11 +1865,13 @@ spec:
                     type: boolean
                   onTimeout:
                     description: |-
-                      OnTimeout is Fail (the PatchJob fails, counted by failurePolicy) or Continue (upgrade anyway
-                      and record a warning Event). Default Fail.
+                      OnTimeout is Fail (the PatchJob fails, counted by failurePolicy), Continue (upgrade anyway
+                      and record a warning Event) or ContinueIfOrphaned (continue only when no pod left on the node
+                      uses the remaining volumes, otherwise fail). Default Fail.
                     enum:
                     - Fail
                     - Continue
+                    - ContinueIfOrphaned
                     type: string
                   timeout:
                     description: Timeout is the longest a drained node waits for its

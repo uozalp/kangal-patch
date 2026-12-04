@@ -411,12 +411,14 @@ type Hook struct {
 const DefaultVolumeDetachTimeout = 5 * time.Minute
 
 // VolumeDetachOnTimeout is what happens when volumes are still attached after volumeDetach.timeout.
-// +kubebuilder:validation:Enum=Fail;Continue
+// +kubebuilder:validation:Enum=Fail;Continue;ContinueIfOrphaned
 type VolumeDetachOnTimeout string
 
 const (
 	VolumeDetachFail     VolumeDetachOnTimeout = "Fail"
 	VolumeDetachContinue VolumeDetachOnTimeout = "Continue"
+	// VolumeDetachContinueIfOrphaned continues only when no pod left on the node uses the attached volumes.
+	VolumeDetachContinueIfOrphaned VolumeDetachOnTimeout = "ContinueIfOrphaned"
 )
 
 // VolumeDetachSpec configures the wait for storage.k8s.io VolumeAttachments to leave a drained node.
@@ -432,8 +434,9 @@ type VolumeDetachSpec struct {
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
-	// OnTimeout is Fail (the PatchJob fails, counted by failurePolicy) or Continue (upgrade anyway
-	// and record a warning Event). Default Fail.
+	// OnTimeout is Fail (the PatchJob fails, counted by failurePolicy), Continue (upgrade anyway
+	// and record a warning Event) or ContinueIfOrphaned (continue only when no pod left on the node
+	// uses the remaining volumes, otherwise fail). Default Fail.
 	// +optional
 	OnTimeout VolumeDetachOnTimeout `json:"onTimeout,omitempty"`
 }

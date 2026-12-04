@@ -192,7 +192,8 @@ spec:
   volumeDetach:
     enabled: true                # default true
     timeout: 5m                  # default 5m
-    onTimeout: Fail              # default Fail (PatchJob fails); Continue upgrades anyway with a warning Event
+    onTimeout: Fail              # default Fail (PatchJob fails); Continue upgrades anyway with a warning Event;
+                                 # ContinueIfOrphaned does so only if no pod on the node uses the remaining volumes
 
   # ---------------------------------------------------------------------------
   # Pull the installer image onto nodes before they are cordoned (Talos targets only)

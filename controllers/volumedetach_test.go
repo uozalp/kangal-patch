@@ -129,3 +129,68 @@ func TestPatchJobSkipsVolumeDetach(t *testing.T) {
 		})
 	}
 }
+
+func TestPatchJobVolumeDetachContinueIfOrphaned(t *testing.T) {
+	pvName := "pv-1"
+	tests := []struct {
+		name     string
+		pv       bool // the PV exists and is bound to ns/claim
+		daemonPd bool // a DaemonSet pod on the node mounts the claim
+		want     patchv1alpha1.PatchJobPhase
+	}{
+		{"PV gone continues", false, false, patchv1alpha1.PatchJobPhaseUpgrading},
+		{"claim unused by pods continues", true, false, patchv1alpha1.PatchJobPhaseUpgrading},
+		{"claim mounted by a pod fails", true, true, patchv1alpha1.PatchJobPhaseFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			va := volumeAttachment("csi-1", "n1")
+			va.Spec.Source.PersistentVolumeName = &pvName
+			extra := []client.Object{&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n2"}}, va}
+			if tt.pv {
+				extra = append(extra, &corev1.PersistentVolume{
+					ObjectMeta: metav1.ObjectMeta{Name: pvName},
+					Spec: corev1.PersistentVolumeSpec{
+						ClaimRef: &corev1.ObjectReference{Namespace: "ns", Name: "claim"},
+					},
+				})
+			}
+			if tt.daemonPd {
+				extra = append(extra, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ds-x", Namespace: "ns",
+						OwnerReferences: []metav1.OwnerReference{{Kind: "DaemonSet", Name: "ds", APIVersion: "apps/v1", UID: "u"}},
+					},
+					Spec: corev1.PodSpec{NodeName: "n1", Volumes: []corev1.Volume{{
+						Name:         "data",
+						VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "claim"}},
+					}}},
+				})
+			}
+			h := newJobHarness(t, "v1.10.0", extra...)
+			ctx := context.Background()
+			var plan patchv1alpha1.PatchPlan
+			if err := h.r.Get(ctx, types.NamespacedName{Name: "plan"}, &plan); err != nil {
+				t.Fatal(err)
+			}
+			plan.Spec.VolumeDetach = &patchv1alpha1.VolumeDetachSpec{
+				Timeout:   &metav1.Duration{Duration: time.Minute},
+				OnTimeout: patchv1alpha1.VolumeDetachContinueIfOrphaned,
+			}
+			if err := h.r.Update(ctx, &plan); err != nil {
+				t.Fatal(err)
+			}
+			h.step() // init
+			h.step() // health gate
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseDraining)
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseWaitingForVolumes)
+
+			j := h.job()
+			j.Status.VolumeDetachStartTime = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+			if err := h.r.Status().Update(ctx, j); err != nil {
+				t.Fatal(err)
+			}
+			h.wantPhase(h.step(), tt.want)
+		})
+	}
+}

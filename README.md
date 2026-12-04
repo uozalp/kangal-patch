@@ -623,7 +623,14 @@ never wait, since the pods had nowhere to go.
 Once `volumeDetach.timeout` (default `5m`) passes, `onTimeout: Fail` (default) fails the PatchJob,
 releases the cordon and counts towards `failurePolicy`; `onTimeout: Continue` upgrades anyway and
 records a warning Event. Use `Continue` for attachments that never detach on drain, for example
-volumes used by DaemonSet pods. Events: `VolumeDetachWaiting`, `VolumeDetachTimeout`.
+volumes used by DaemonSet pods.
+
+`onTimeout: ContinueIfOrphaned` is the safer middle: at the timeout it checks the pods still on the
+node (DaemonSet, static and terminating pods). If none of them mounts a remaining volume, the
+attachments are orphaned, for example a stale attachment of a deleted PVC, and the node is upgraded
+anyway with a warning Event, since the reboot clears them. If a pod on the node still uses one, the
+PatchJob fails like `Fail`, naming the attachment and PVC. An attachment whose PV is gone or unbound
+counts as orphaned. Events: `VolumeDetachWaiting`, `VolumeDetachTimeout`.
 
 ```yaml
 spec:
@@ -640,7 +647,8 @@ spec:
         enabled: false
 ```
 
-Needs `get`, `list` and `watch` on `volumeattachments.storage.k8s.io`, included in the Helm chart
+Needs `get`, `list` and `watch` on `volumeattachments.storage.k8s.io`, and `get` on
+`persistentvolumes` for `ContinueIfOrphaned`, included in the Helm chart
 and `config/rbac`.
 
 ### Image pre-pull
@@ -929,7 +937,7 @@ built-in copy of this table. Talos versions newer than the built-in table are no
 | `healthGate.timeout` | duration | Longest any health wait may last: health checks before scheduling (then counted as a failure), `HealthGate` or `PostRebootHealth` (then the PatchJob fails). Overridable per group | `10m` |
 | `volumeDetach.enabled` | bool | Wait for the node's VolumeAttachments to go after the drain, see [Volume detach](#volume-detach). Overridable per group | `true` |
 | `volumeDetach.timeout` | duration | Longest a drained node waits for its volumes. Overridable per group | `5m` |
-| `volumeDetach.onTimeout` | string | `Fail` the PatchJob or `Continue` with a warning. Overridable per group | `Fail` |
+| `volumeDetach.onTimeout` | string | `Fail` the PatchJob, `Continue` with a warning, or `ContinueIfOrphaned` (continue only if no pod on the node uses the remaining volumes, else fail). Overridable per group | `Fail` |
 | `prePull.enabled` | bool | Pull the installer image onto the nodes before cordoning, see [Image pre-pull](#image-pre-pull) | `true` |
 | `prePull.mode` | string | `all` or `perGroup` | `all` |
 | `prePull.concurrency` | int | Nodes pulling at the same time | `2` |
