@@ -231,8 +231,14 @@ func (r *PatchPlanReconciler) startHook(ctx context.Context, patchPlan *patchv1a
 // enforces the timeout itself through activeDeadlineSeconds, so a timed out hook fails like any other.
 func (r *PatchPlanReconciler) observeHook(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, st patchv1alpha1.HookStatus) (bool, error) {
 	var job batchv1.Job
+	key := types.NamespacedName{Namespace: r.Namespace, Name: st.Job}
 	phase, message := patchv1alpha1.HookFailed, "Job "+st.Job+" was deleted"
-	if err := r.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: st.Job}, &job); err == nil {
+	err := r.Get(ctx, key, &job)
+	if apierrors.IsNotFound(err) {
+		// The Job cache can lag behind the plan cache, so confirm the deletion against the API server.
+		err = r.APIReader.Get(ctx, key, &job)
+	}
+	if err == nil {
 		var finished bool
 		if phase, message, finished = jobOutcome(&job); !finished {
 			return true, nil

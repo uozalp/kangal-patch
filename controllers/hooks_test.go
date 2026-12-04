@@ -8,6 +8,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -91,6 +92,31 @@ func TestPlanPreHookFailureFailsPlanAndRunsPostHooks(t *testing.T) {
 	}
 	if findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPost, "resume-ci") == nil {
 		t.Fatalf("hooks = %+v, want the post hook started", plan.Status.Hooks)
+	}
+}
+
+// lagJobCache hides Jobs from cached reads, as an informer that has not seen them yet.
+type lagJobCache struct{ client.Client }
+
+func (c lagJobCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestHookJobMissingFromCacheIsNotReportedDeleted(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{Hooks: &patchv1alpha1.HooksSpec{
+		Pre: []patchv1alpha1.Hook{{Name: "backup", Image: "tool"}},
+	}})
+	node := testNode("w-1")
+	r := testReconciler(t, plan, &node)
+	reconcileHooks(t, r, plan)
+
+	r.Client = lagJobCache{r.Client}
+	reconcileHooks(t, r, plan)
+	if st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "backup"); st.Phase != patchv1alpha1.HookRunning {
+		t.Fatalf("hook phase = %s (%s), want Running while the Job exists", st.Phase, st.Message)
 	}
 }
 
