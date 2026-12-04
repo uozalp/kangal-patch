@@ -716,6 +716,28 @@ func (p *PatchPlan) HistoryRetention() time.Duration {
 	return p.Spec.Retention.History.Duration
 }
 
+// DefaultRebootTimeout and DefaultKubernetesUpgradeTimeout apply when the plan leaves the field unset.
+const (
+	DefaultRebootTimeout            = 10 * time.Minute
+	DefaultKubernetesUpgradeTimeout = 10 * time.Minute
+)
+
+// RebootTimeout returns how long a node may take to reboot and become ready.
+func (p *PatchPlan) RebootTimeout() time.Duration {
+	if p.Spec.RebootTimeout.Duration <= 0 {
+		return DefaultRebootTimeout
+	}
+	return p.Spec.RebootTimeout.Duration
+}
+
+// KubernetesUpgradeTimeout returns how long the kubelet and control plane static pods may take to report the new version.
+func (p *PatchPlan) KubernetesUpgradeTimeout() time.Duration {
+	if p.Spec.KubernetesUpgradeTimeout.Duration <= 0 {
+		return DefaultKubernetesUpgradeTimeout
+	}
+	return p.Spec.KubernetesUpgradeTimeout.Duration
+}
+
 // MaintenanceSpec defines maintenance windows for patching operations
 type MaintenanceSpec struct {
 	// ExcludeDates is a list of dates in YYYY-MM-DD format (e.g., "2026-12-24") when patching is not allowed

@@ -223,10 +223,7 @@ func (r *PatchPlanReconciler) ensureKubeProxy(ctx context.Context, patchPlan *pa
 	}
 	if !done {
 		message := "Waiting for the kube-proxy rollout"
-		timeout := patchPlan.Spec.KubernetesUpgradeTimeout.Duration
-		if timeout <= 0 {
-			timeout = defaultKubernetesUpgradeTimeout
-		}
+		timeout := patchPlan.KubernetesUpgradeTimeout()
 		// shortcut: only reports a stuck rollout, never fails the plan; add a failure path if this proves common.
 		if time.Since(lastCompletion(controlPlane, jobsByNode)) > timeout {
 			message = fmt.Sprintf("kube-proxy rollout not finished %s after the control plane completed; check the kube-proxy DaemonSet in %s", timeout, kubeProxyNamespace)

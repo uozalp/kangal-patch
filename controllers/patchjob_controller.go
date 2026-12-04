@@ -65,9 +65,6 @@ const (
 	requeueForKubernetesUpgrade = 5 * time.Second      // starting the kubernetes upgrade patch
 	requeueForKubernetesCheck   = 15 * time.Second     // checking if kubelet/static pods report the new version
 
-	defaultRebootTimeout            = 10 * time.Minute // used when the plan has no rebootTimeout
-	defaultKubernetesUpgradeTimeout = 10 * time.Minute // used when the plan has no kubernetesUpgradeTimeout
-
 	// transientErrorDeadline is how long API/Talos errors are retried with backoff before the job fails
 	transientErrorDeadline = 5 * time.Minute
 
@@ -547,10 +544,7 @@ func (r *PatchJobReconciler) waitForReboot(ctx context.Context, patchJob *patchv
 			original = patchJob.DeepCopy()
 		}
 
-		rebootTimeout := patchPlan.Spec.RebootTimeout.Duration
-		if rebootTimeout <= 0 {
-			rebootTimeout = defaultRebootTimeout
-		}
+		rebootTimeout := patchPlan.RebootTimeout()
 		remaining := rebootTimeout - time.Since(patchJob.Status.RebootStartTime.Time)
 		timedOut := remaining <= 0
 		requeueAfter := min(requeueForRebootCheck, max(remaining, requeueImmediate))
@@ -709,10 +703,7 @@ func (r *PatchJobReconciler) waitForKubernetesUpgrade(ctx context.Context, patch
 		original = patchJob.DeepCopy()
 	}
 
-	timeout := patchPlan.Spec.KubernetesUpgradeTimeout.Duration
-	if timeout <= 0 {
-		timeout = defaultKubernetesUpgradeTimeout
-	}
+	timeout := patchPlan.KubernetesUpgradeTimeout()
 	remaining := timeout - time.Since(patchJob.Status.KubernetesUpgradeStartTime.Time)
 	timedOut := remaining <= 0
 	requeueAfter := min(requeueForKubernetesCheck, max(remaining, requeueImmediate))
