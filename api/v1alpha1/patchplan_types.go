@@ -695,14 +695,14 @@ func (f FailurePolicySpec) Exceeded(newFailures int) bool {
 }
 
 // DefaultHistoryRetention is how long finished rollout history is kept when unset.
-const DefaultHistoryRetention = 7 * 24 * time.Hour
+const DefaultHistoryRetention = 180 * 24 * time.Hour
 
 // RetentionSpec defines how long finished rollout history is kept.
 type RetentionSpec struct {
 	// History is how long the PatchJobs of a finished PatchPlan are kept after the plan completed,
 	// failed or was cancelled. Only terminal PatchJobs are ever removed. Once removed the plan is
 	// frozen; create a new PatchPlan to roll out again.
-	// +kubebuilder:default="168h"
+	// +kubebuilder:default="4320h"
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
 	History metav1.Duration `json:"history,omitempty"`

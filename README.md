@@ -456,7 +456,7 @@ spec:
     type: Halt
     maxFailures: 1
   retention:
-    history: 168h
+    history: 4320h
 ```
 
 - Groups run strictly in `strategy.order`: a group starts once every earlier group has finished.
@@ -480,9 +480,10 @@ spec:
     its node retried, then set `paused: false` to resume. Resuming accepts the failures seen so far
     (`status.failuresAcknowledged`); the plan pauses again after `maxFailures` further failures.
   - Running nodes are never interrupted.
-- `retention.history` (default `168h`): once the plan has completed, failed or been cancelled, its
+- `retention.history` (default `4320h`, 180 days): once the plan has completed, failed or been cancelled, its
   finished `PatchJobs` are removed after this time, provided none is still running. The plan is
-  frozen afterwards (`status.historyPurged`); create a new `PatchPlan` to roll out again.
+  frozen afterwards (`status.historyPurged`); create a new `PatchPlan` to roll out again. To keep
+  history effectively forever, set a very long duration such as `876000h` (100 years).
 - Status reports `totalNodes`, `pendingNodes`, `runningNodes`, `completedNodes`, `failedNodes` and a
   `status.groups` breakdown in schedule order.
 
@@ -930,7 +931,7 @@ minors ahead of a worker's kubelet (the maximum
 | `strategy.order` | []string | Group evaluation and rollout order | `[controlPlane, workers]` |
 | `failurePolicy.type` | string | `Halt` or `Pause` | `Halt` |
 | `failurePolicy.maxFailures` | int | Failed nodes the policy reacts to | `1` |
-| `retention.history` | duration | How long finished PatchJobs are kept | `168h` |
+| `retention.history` | duration | How long finished PatchJobs are kept | `4320h` |
 | `delayBetweenNodes` | duration | Minimum time between scheduling rounds | `5m` |
 | `respectPDBs` | bool | Respect PodDisruptionBudgets while draining | `true` |
 | `evictUnmanagedPods` | bool | Evict pods without a controller (deleted for good). When `false` the drain refuses and the PatchJob fails | `false` |

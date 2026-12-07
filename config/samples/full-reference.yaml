@@ -112,7 +112,7 @@ spec:
     type: Halt                   # default Halt (plan Failed); Pause sets spec.paused so you can inspect and resume
     maxFailures: 1               # default 1; failed nodes that trigger the policy (0 is treated as 1)
   retention:
-    history: 168h                # default 168h; how long PatchJobs of a finished plan are kept
+    history: 4320h               # default 4320h (180 days); how long PatchJobs of a finished plan are kept
 
   # ---------------------------------------------------------------------------
   # Runtime control (usually toggled with kubectl patch, not set up front)

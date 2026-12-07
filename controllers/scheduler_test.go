@@ -263,7 +263,7 @@ func TestSyncLeasesReleasesFinishedJobsAndRestoresMissingOnes(t *testing.T) {
 }
 
 func TestApplyRetentionPurgesFinishedHistoryOnlyOnceDue(t *testing.T) {
-	finished := metav1.NewTime(time.Now().Add(-8 * 24 * time.Hour))
+	finished := metav1.NewTime(time.Now().Add(-181 * 24 * time.Hour))
 	plan := testPlan(patchv1alpha1.PatchPlanSpec{})
 	plan.Status.Phase = patchv1alpha1.PatchPhaseCompleted
 	plan.Status.CompletionTime = &finished
@@ -515,5 +515,15 @@ func TestScheduleNodesPatchesControlPlaneOneAtATimeAcrossPlans(t *testing.T) {
 	}
 	if got := listJobNodes(t, r); !slices.Equal(got, []string{"cp-1", "cp-2"}) {
 		t.Fatalf("jobs = %v, want cp-2 added alone", got)
+	}
+}
+
+func TestHookJobTTLClampsVeryLongRetention(t *testing.T) {
+	plan := testPlan(patchv1alpha1.PatchPlanSpec{
+		Retention: patchv1alpha1.RetentionSpec{History: metav1.Duration{Duration: 876000 * time.Hour}},
+	})
+	job := testReconciler(t, plan).hookJob(plan, "", patchv1alpha1.HookStage("pre"), &patchv1alpha1.Hook{Name: "h"})
+	if ttl := *job.Spec.TTLSecondsAfterFinished; ttl <= 0 {
+		t.Fatalf("ttl = %d, want a positive value for a 100 year retention", ttl)
 	}
 }

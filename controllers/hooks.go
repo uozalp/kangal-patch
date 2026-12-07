@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -292,7 +293,7 @@ func (r *PatchPlanReconciler) hookJob(patchPlan *patchv1alpha1.PatchPlan, group 
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr.To(ptr.Deref(h.BackoffLimit, 0)),
 			ActiveDeadlineSeconds:   ptr.To(int64(timeout.Seconds())),
-			TTLSecondsAfterFinished: ptr.To(int32(patchPlan.HistoryRetention().Seconds())),
+			TTLSecondsAfterFinished: ptr.To(int32(min(patchPlan.HistoryRetention().Seconds(), math.MaxInt32))),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{

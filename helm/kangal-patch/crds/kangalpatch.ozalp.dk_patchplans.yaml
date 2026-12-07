@@ -1676,7 +1676,7 @@ spec:
                   kept.
                 properties:
                   history:
-                    default: 168h
+                    default: 4320h
                     description: |-
                       History is how long the PatchJobs of a finished PatchPlan are kept after the plan completed,
                       failed or was cancelled. Only terminal PatchJobs are ever removed. Once removed the plan is
