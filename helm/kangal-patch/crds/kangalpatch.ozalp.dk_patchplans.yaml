@@ -2349,6 +2349,12 @@ spec:
                 description: Message contains human-readable message about current
                   state
                 type: string
+              nodeCutoffTime:
+                description: |-
+                  NodeCutoffTime is the creation time of the newest node preflight checked, set when preflight
+                  first passes and never changed afterwards. Nodes created later are left out of the rollout.
+                format: date-time
+                type: string
               pendingNodes:
                 default: 0
                 description: PendingNodes is the number of nodes that have no PatchJob

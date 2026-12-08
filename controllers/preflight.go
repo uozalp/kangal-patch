@@ -138,7 +138,20 @@ func (r *PatchPlanReconciler) ensurePreflight(ctx context.Context, patchPlan *pa
 	return passed, r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
 		meta.SetStatusCondition(&s.Conditions, result)
 		s.Phase, s.Message = phase, message
+		if passed && s.NodeCutoffTime == nil {
+			s.NodeCutoffTime = newestCreation(rollout.Nodes())
+		}
 	})
+}
+
+func newestCreation(nodes []corev1.Node) *metav1.Time {
+	newest := metav1.Time{}
+	for i := range nodes {
+		if newest.Before(&nodes[i].CreationTimestamp) {
+			newest = nodes[i].CreationTimestamp
+		}
+	}
+	return &newest
 }
 
 // runPreflight executes every check and returns the passed and failed results. A non-nil error means

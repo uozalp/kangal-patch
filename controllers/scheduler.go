@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
@@ -83,7 +84,10 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 		}
 
 		created := 0
-		for _, node := range pending[:min(free, len(pending))] {
+		for _, node := range pending {
+			if created == free {
+				break
+			}
 			wait, err := r.waitForControlPlane(ctx, patchPlan, rollout, jobsByNode, node)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -95,9 +99,17 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 				break
 			}
 
-			busy, err := r.createPatchJobUnlessBusy(ctx, patchPlan, node, group.Name)
+			busy, otherPlan, err := r.createPatchJobUnlessBusy(ctx, patchPlan, node, group.Name)
 			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if otherPlan != "" {
+				logger.Info("node has an unfinished PatchJob of another plan, trying the next node", "node", node.Name, "plan", otherPlan)
+				if r.Recorder != nil {
+					r.Recorder.Eventf(patchPlan, nil, corev1.EventTypeWarning, "NodeBusy", "Schedule",
+						"node %s has an unfinished PatchJob of PatchPlan %s; skipped until it finishes", node.Name, otherPlan)
+				}
+				continue
 			}
 			if busy != "" {
 				if created == 0 {
@@ -249,18 +261,28 @@ func lastCompletion(nodes []corev1.Node, jobsByNode map[string]*patchv1alpha1.Pa
 	return last
 }
 
-// createPatchJobUnlessBusy creates the node's PatchJob, or returns the control plane node that is
-// busy when the node is a control plane node and another one is being patched. Plans reconcile in
-// parallel, so the check and the create of a control plane node are serialized.
-func (r *PatchPlanReconciler) createPatchJobUnlessBusy(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, node *corev1.Node, group string) (string, error) {
-	if nodeutil.IsControlPlane(node) {
-		r.controlPlaneMu.Lock()
-		defer r.controlPlaneMu.Unlock()
-		if busy, err := r.controlPlaneBusy(ctx, node); err != nil || busy != "" {
-			return busy, err
+// createPatchJobUnlessBusy creates the node's PatchJob unless another plan has an unfinished job on
+// the node (returned as otherPlan) or, for a control plane node, another control plane node is being
+// patched (returned as busy). Plans reconcile in parallel, so the checks and the create are serialized.
+func (r *PatchPlanReconciler) createPatchJobUnlessBusy(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, node *corev1.Node, group string) (busy, otherPlan string, err error) {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
+
+	var jobs patchv1alpha1.PatchJobList
+	// Uncached: a job another plan created a moment ago must be visible.
+	if err := r.APIReader.List(ctx, &jobs, client.MatchingLabels{patchv1alpha1.LabelNode: node.Name}); err != nil {
+		return "", "", err
+	}
+	for i := range jobs.Items {
+		if j := &jobs.Items[i]; j.Spec.PatchPlanRef != patchPlan.Name && !j.Status.Phase.IsTerminal() {
+			return "", j.Spec.PatchPlanRef, nil
 		}
 	}
-	return "", r.createPatchJob(ctx, patchPlan, node, group)
+
+	if busy, err := r.controlPlaneBusy(ctx, node); err != nil || busy != "" {
+		return busy, "", err
+	}
+	return "", "", r.createPatchJob(ctx, patchPlan, node, group)
 }
 
 // createPatchJob creates the PatchJob of a node together with the Lease holding its concurrency slot.

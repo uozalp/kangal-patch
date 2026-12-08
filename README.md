@@ -486,6 +486,13 @@ spec:
   history effectively forever, set a very long duration such as `876000h` (100 years).
 - Status reports `totalNodes`, `pendingNodes`, `runningNodes`, `completedNodes`, `failedNodes` and a
   `status.groups` breakdown in schedule order.
+- A plan only patches nodes that existed when its preflight passed (`status.nodeCutoffTime`): nodes
+  created later skipped preflight and hooks that may already have run, so they are never adopted and
+  not counted, even while the plan is still rolling out. Deleting a failed `PatchJob` still retries
+  that node. To cover nodes that joined later, create a new plan or use [auto-update](#auto-update),
+  which catches them up. A node that existed before and is relabelled into the selector is not new.
+- A node never has more than one unfinished `PatchJob` across all plans: a plan skips a node another
+  plan is patching (Warning Event `NodeBusy`) and moves on to its next node.
 
 ### Preflight checks
 
@@ -771,6 +778,12 @@ spec:
 - Only stable GitHub releases are considered, and a release must be at least `minReleaseAge` old.
 - No new child is created while an earlier child is not `Completed` (including `Failed`); delete or
   fix it to resume. Children are independent plans: deleting the template does not delete them.
+- Catch-up: before selecting a release, nodes that run a Talos version below the newest child's (for
+  example nodes added by the autoscaler) get a catch-up child `<newest child>-<n>` for that version.
+  It keeps the template's `nodeSelector` plus a `kubernetes.io/hostname In [...]` expression, needs
+  no new Slack approval and reports in the newest child's thread. A lagging node whose `PatchJob` for
+  that version failed is not caught up; no newer release is selected until you delete the failed job
+  to retry it.
 - `talosVersion` and `kubernetesVersion` must be omitted on a template. Releases are read
   anonymously from the GitHub API.
 - `status.autoUpdate` shows the last check, the current, latest and pending (too young) versions,

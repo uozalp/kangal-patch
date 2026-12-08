@@ -731,6 +731,10 @@ func (in *PatchPlanStatus) DeepCopyInto(out *PatchPlanStatus) {
 		in, out := &in.CompletionTime, &out.CompletionTime
 		*out = (*in).DeepCopy()
 	}
+	if in.NodeCutoffTime != nil {
+		in, out := &in.NodeCutoffTime, &out.NodeCutoffTime
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

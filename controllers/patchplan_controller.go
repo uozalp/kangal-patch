@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -53,8 +55,8 @@ type PatchPlanReconciler struct {
 	PullImage imagePuller
 
 	prePulls prePullTracker
-	// controlPlaneMu serializes the "no other control plane node is busy" check with creating the job.
-	controlPlaneMu sync.Mutex
+	// createMu serializes the "node and control plane not busy" checks with creating the job.
+	createMu sync.Mutex
 }
 
 // JobCounts are the PatchJob outcomes of the unique nodes covered by the rollout.
@@ -134,14 +136,21 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 		return ctrl.Result{}, nil
 	}
 
+	// Plans that passed preflight before nodeCutoffTime existed; must precede dropLateNodes
+	if s := patchPlan.Status; s.NodeCutoffTime == nil && meta.IsStatusConditionTrue(s.Conditions, patchv1alpha1.ConditionPreflightPassed) {
+		cutoff := s.StartTime
+		if cutoff == nil {
+			cutoff = &metav1.Time{Time: time.Now()}
+		}
+		if err := r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) { s.NodeCutoffTime = cutoff }); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Get the nodes selected by the plan and resolve which group schedules each of them
 	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, patchPlan.Spec.NodeSelector)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	rollout, err := scheduling.Resolve(nodes, patchPlan.Spec)
-	if err != nil {
-		return r.failInvalidStrategy(ctx, patchPlan, err)
 	}
 
 	// Get list of existing PatchJobs
@@ -153,6 +162,11 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 	jobsByNode := make(map[string]*patchv1alpha1.PatchJob, len(jobs))
 	for i := range jobs {
 		jobsByNode[jobs[i].Spec.NodeName] = &jobs[i]
+	}
+
+	rollout, err := scheduling.Resolve(dropLateNodes(patchPlan, nodes, jobsByNode), patchPlan.Spec)
+	if err != nil {
+		return r.failInvalidStrategy(ctx, patchPlan, err)
 	}
 
 	// Leases are the source of truth for concurrency: release finished jobs, heal missing ones
@@ -505,6 +519,19 @@ func (r *PatchPlanReconciler) listPatchJobs(ctx context.Context, planName string
 		return nil, err
 	}
 	return patchJobList.Items, nil
+}
+
+// dropLateNodes leaves out nodes created after preflight passed, unless they already have a job of
+// this plan: such nodes skipped preflight and hooks that already ran, so a plan never adopts them.
+func dropLateNodes(patchPlan *patchv1alpha1.PatchPlan, nodes []corev1.Node, jobsByNode map[string]*patchv1alpha1.PatchJob) []corev1.Node {
+	cutoff := patchPlan.Status.NodeCutoffTime
+	if cutoff == nil {
+		return nodes
+	}
+	return slices.DeleteFunc(nodes, func(n corev1.Node) bool {
+		_, hasJob := jobsByNode[n.Name]
+		return !hasJob && n.CreationTimestamp.After(cutoff.Time)
+	})
 }
 
 // summarize counts each unique node of the rollout once by the outcome of its PatchJob and fills

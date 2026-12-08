@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -11,6 +13,7 @@ import (
 
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 	"github.com/uozalp/kangal-patch/internal/patchutil"
+	"github.com/uozalp/kangal-patch/internal/release"
 )
 
 func kubeProxy(image string, updated, ready int32) *appsv1.DaemonSet {
@@ -163,5 +166,64 @@ func TestAutoUpdateWaitsForUnfinishedChild(t *testing.T) {
 	}
 	if parent.Status.Phase != patchv1alpha1.PatchPhaseWatching {
 		t.Fatalf("template phase = %s, want Watching", parent.Status.Phase)
+	}
+}
+
+func completedChild(name, version string) *patchv1alpha1.PatchPlan {
+	child := testPlan(patchv1alpha1.PatchPlanSpec{Target: patchv1alpha1.TargetSpec{TalosVersion: version}})
+	child.Name, child.UID = name, types.UID(name)
+	child.Labels = map[string]string{patchv1alpha1.LabelParentPlan: "auto"}
+	child.Status.Phase = patchv1alpha1.PatchPhaseCompleted
+	return child
+}
+
+func TestCatchUpCreatesChildForLaggingNodes(t *testing.T) {
+	ctx := context.Background()
+	parent := autoUpdateTemplate()
+	parent.Spec.NodeSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/os": "linux"}}
+	older, newest, existing := completedChild("auto-v1.11.5", "v1.11.5"), completedChild("auto-v1.12.3", "v1.12.3"), completedChild("auto-v1.12.3-1", "v1.12.3")
+	newest.Annotations = map[string]string{patchv1alpha1.AnnotationSlackChannel: "C1", patchv1alpha1.AnnotationSlackThread: "123.4"}
+	nodes := []corev1.Node{testNode("w-1", corev1.LabelHostname, "w-1"), testNode("w-9", corev1.LabelHostname, "host-9"), testNode("w-10")}
+	versions := map[string]release.Version{"w-1": mustVersion(t, "v1.12.3"), "w-9": mustVersion(t, "v1.11.5"), "w-10": mustVersion(t, "v1.13.0")}
+	r := testReconciler(t, parent, older, newest, existing)
+
+	msg, created, err := r.catchUp(ctx, parent, []patchv1alpha1.PatchPlan{*older, *newest, *existing}, nodes, versions)
+	if err != nil || created != "auto-v1.12.3-2" || msg == "" {
+		t.Fatalf("msg=%q created=%q err=%v", msg, created, err)
+	}
+	var child patchv1alpha1.PatchPlan
+	if err := r.Get(ctx, types.NamespacedName{Name: created}, &child); err != nil {
+		t.Fatal(err)
+	}
+	sel := child.Spec.NodeSelector
+	if child.Spec.Target.TalosVersion != "v1.12.3" || child.Labels[patchv1alpha1.LabelParentPlan] != "auto" ||
+		sel.MatchLabels["kubernetes.io/os"] != "linux" || len(sel.MatchExpressions) != 1 ||
+		!slices.Equal(sel.MatchExpressions[0].Values, []string{"host-9"}) || child.Annotations[patchv1alpha1.AnnotationSlackThread] != "123.4" {
+		t.Fatalf("catch-up child = %+v %+v", child.ObjectMeta, child.Spec)
+	}
+	if len(parent.Spec.NodeSelector.MatchExpressions) != 0 {
+		t.Fatal("template selector was modified")
+	}
+
+	// Nothing lags: no catch-up, release selection runs.
+	versions["w-9"] = mustVersion(t, "v1.12.3")
+	if msg, created, err := r.catchUp(ctx, parent, []patchv1alpha1.PatchPlan{*older, *newest}, nodes, versions); err != nil || msg != "" || created != "" {
+		t.Fatalf("msg=%q created=%q err=%v, want nothing", msg, created, err)
+	}
+}
+
+func TestCatchUpLeavesFailedNodeAndBlocksNewRelease(t *testing.T) {
+	ctx := context.Background()
+	parent := autoUpdateTemplate()
+	newest := completedChild("auto-v1.12.3", "v1.12.3")
+	failed := jobFor("w-3", "workers", patchv1alpha1.PatchJobPhaseFailed)
+	failed.Spec.PatchPlanRef = newest.Name
+	nodes := []corev1.Node{testNode("w-3", corev1.LabelHostname, "w-3")}
+	versions := map[string]release.Version{"w-3": mustVersion(t, "v1.11.5")}
+	r := testReconciler(t, parent, newest, failed)
+
+	msg, created, err := r.catchUp(ctx, parent, []patchv1alpha1.PatchPlan{*newest}, nodes, versions)
+	if err != nil || created != "" || !strings.Contains(msg, "auto-v1.12.3 failed") {
+		t.Fatalf("msg=%q created=%q err=%v, want a blocking message and no plan", msg, created, err)
 	}
 }

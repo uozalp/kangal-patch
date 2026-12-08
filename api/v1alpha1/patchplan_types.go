@@ -907,6 +907,11 @@ type PatchPlanStatus struct {
 	// +optional
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 
+	// NodeCutoffTime is the creation time of the newest node preflight checked, set when preflight
+	// first passes and never changed afterwards. Nodes created later are left out of the rollout.
+	// +optional
+	NodeCutoffTime *metav1.Time `json:"nodeCutoffTime,omitempty"`
+
 	// Conditions represent the latest available observations of the PatchPlan's state
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

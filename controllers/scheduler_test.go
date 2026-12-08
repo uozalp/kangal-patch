@@ -527,3 +527,60 @@ func TestHookJobTTLClampsVeryLongRetention(t *testing.T) {
 		t.Fatalf("ttl = %d, want a positive value for a 100 year retention", ttl)
 	}
 }
+
+func TestDropLateNodesLeavesOutNodesCreatedAfterPreflight(t *testing.T) {
+	cutoff := time.Now().Add(-time.Hour)
+	node := func(name string, created time.Time) corev1.Node {
+		n := testNode(name)
+		n.CreationTimestamp = metav1.NewTime(created)
+		return n
+	}
+	nodes := []corev1.Node{
+		node("old-done", cutoff.Add(-time.Hour)),
+		node("old-retry", cutoff.Add(-time.Hour)), // its failed job was deleted to retry it
+		node("reinstalled", cutoff.Add(time.Minute)),
+		node("new", cutoff.Add(time.Minute)),
+	}
+	jobs := jobsByNode(jobFor("old-done", "workers", patchv1alpha1.PatchJobPhaseCompleted), jobFor("reinstalled", "workers", patchv1alpha1.PatchJobPhaseCompleted))
+
+	plan := testPlan(patchv1alpha1.PatchPlanSpec{})
+	if got := dropLateNodes(plan, slices.Clone(nodes), jobs); len(got) != 4 {
+		t.Fatalf("got %d nodes, want all before preflight passed", len(got))
+	}
+
+	plan.Status.NodeCutoffTime = &metav1.Time{Time: cutoff}
+	var names []string
+	for _, n := range dropLateNodes(plan, slices.Clone(nodes), jobs) {
+		names = append(names, n.Name)
+	}
+	if !slices.Equal(names, []string{"old-done", "old-retry", "reinstalled"}) {
+		t.Fatalf("nodes = %v, want the new node left out", names)
+	}
+}
+
+func TestScheduleNodesSkipsNodeWithAnotherPlansUnfinishedJob(t *testing.T) {
+	spec := patchv1alpha1.PatchPlanSpec{
+		Groups:   map[string]patchv1alpha1.GroupSpec{"workers": {Concurrency: 1}},
+		Strategy: patchv1alpha1.StrategySpec{Order: []string{"workers"}},
+	}
+	plan := testPlan(spec)
+	w1, w2 := testNode("w-1"), testNode("w-2")
+	rollout, err := scheduling.Resolve([]corev1.Node{w1, w2}, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := jobFor("w-1", "workers", patchv1alpha1.PatchJobPhaseRebooting)
+	other.Name, other.Spec.PatchPlanRef = "other-w-1", "other"
+	other.Labels = map[string]string{patchv1alpha1.LabelNode: "w-1"}
+	r := testReconciler(t, plan, &w1, &w2, other)
+
+	if _, err := r.scheduleNodes(context.Background(), plan, rollout, map[string]*patchv1alpha1.PatchJob{}, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := listJobNodes(t, r); !slices.Equal(got, []string{"w-1", "w-2"}) {
+		t.Fatalf("jobs = %v, want w-1 skipped and w-2 scheduled", got)
+	}
+	if n := countLeases(t, r, "workers"); n != 1 {
+		t.Fatalf("leases = %d, want 1", n)
+	}
+}

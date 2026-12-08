@@ -119,7 +119,26 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 
 	checkCtx, cancel := context.WithTimeout(ctx, autoUpdateCheckTimeout)
 	defer cancel()
-	current, result, err := r.checkForRelease(checkCtx, patchPlan, spec)
+	nodes, versions, err := r.talosVersions(checkCtx, patchPlan)
+	if err == nil {
+		// Lagging nodes are caught up before a newer release is selected, as the lowest version drives that choice.
+		var catchUpMessage, catchUpPlan string
+		catchUpMessage, catchUpPlan, err = r.catchUp(checkCtx, patchPlan, children.Items, nodes, versions)
+		if err == nil && catchUpMessage != "" {
+			err = r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, catchUpMessage, func(s *patchv1alpha1.AutoUpdateStatus) {
+				s.LastCheckTime = &metav1.Time{Time: time.Now()}
+				if catchUpPlan != "" {
+					s.LastCreatedPlan = catchUpPlan
+				}
+			})
+			return ctrl.Result{RequeueAfter: interval}, err
+		}
+	}
+	var current release.Version
+	var result release.Result
+	if err == nil {
+		current, result, err = r.checkForRelease(checkCtx, patchPlan, spec, versions)
+	}
 	if err != nil {
 		logger.Info("auto-update release check failed", "error", err.Error())
 		statusErr := r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, "Release check failed: "+err.Error(), nil)
@@ -182,25 +201,15 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 	return ctrl.Result{RequeueAfter: interval}, err
 }
 
-// checkForRelease determines the lowest Talos version on the selected nodes and which release, if
-// any, should replace it.
-func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, spec *patchv1alpha1.AutoUpdateSpec) (release.Version, release.Result, error) {
-	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, patchPlan.Spec.NodeSelector)
-	if err != nil {
-		return release.Version{}, release.Result{}, err
-	}
-	rollout, err := scheduling.Resolve(nodes, patchPlan.Spec)
-	if err != nil {
-		return release.Version{}, release.Result{}, err
-	}
-	targetNodes := rollout.Nodes()
-	if len(targetNodes) == 0 {
-		return release.Version{}, release.Result{}, fmt.Errorf("nodeSelector and strategy.order matched no nodes")
-	}
-
-	current, err := r.lowestTalosVersion(ctx, patchPlan, targetNodes)
-	if err != nil {
-		return release.Version{}, release.Result{}, err
+// checkForRelease determines the lowest of the nodes' Talos versions and which release, if any,
+// should replace it.
+func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, spec *patchv1alpha1.AutoUpdateSpec, versions map[string]release.Version) (release.Version, release.Result, error) {
+	var current release.Version
+	first := true
+	for _, v := range versions {
+		if first || v.Compare(current) < 0 {
+			current, first = v, false
+		}
 	}
 
 	releases, err := r.Releases.List(ctx)
@@ -215,57 +224,167 @@ func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *pa
 	return current, release.Select(releases, current, spec.Allow, spec.MinReleaseAge.Duration, time.Now(), exclude), nil
 }
 
-// lowestTalosVersion returns the lowest version reported by the Talos API across nodes.
-func (r *PatchPlanReconciler) lowestTalosVersion(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, nodes []corev1.Node) (release.Version, error) {
+// talosVersions returns the nodes the template selects and the version the Talos API reports for each.
+func (r *PatchPlanReconciler) talosVersions(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) ([]corev1.Node, map[string]release.Version, error) {
+	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, patchPlan.Spec.NodeSelector)
+	if err != nil {
+		return nil, nil, err
+	}
+	rollout, err := scheduling.Resolve(nodes, patchPlan.Spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	targetNodes := rollout.Nodes()
+	if len(targetNodes) == 0 {
+		return nil, nil, fmt.Errorf("nodeSelector and strategy.order matched no nodes")
+	}
+
 	talosClient, closeTalos, err := openTalos(ctx, r.Client, r.Namespace, patchPlan)
 	if err != nil {
-		return release.Version{}, err
+		return nil, nil, err
 	}
 	defer closeTalos()
 
-	var lowest release.Version
-	for i := range nodes {
-		probe, err := probeNode(ctx, talosClient, &nodes[i], false)
+	versions := make(map[string]release.Version, len(targetNodes))
+	for i := range targetNodes {
+		probe, err := probeNode(ctx, talosClient, &targetNodes[i], false)
 		if err != nil {
-			return release.Version{}, fmt.Errorf("node %s is not reachable via the Talos API: %w", nodes[i].Name, err)
+			return nil, nil, fmt.Errorf("node %s is not reachable via the Talos API: %w", targetNodes[i].Name, err)
 		}
-		v, err := release.ParseVersion(probe.version)
-		if err != nil {
-			return release.Version{}, fmt.Errorf("node %s: %w", nodes[i].Name, err)
-		}
-		if i == 0 || v.Compare(lowest) < 0 {
-			lowest = v
+		if versions[targetNodes[i].Name], err = release.ParseVersion(probe.version); err != nil {
+			return nil, nil, fmt.Errorf("node %s: %w", targetNodes[i].Name, err)
 		}
 	}
-	return lowest, nil
+	return targetNodes, versions, nil
+}
+
+// catchUp creates a child that brings the nodes running a Talos version below the newest child's up
+// to that version. It returns a message whenever a node lags, in which case no newer release may be
+// selected: a node whose job in a child for that version failed is left for the user to retry.
+func (r *PatchPlanReconciler) catchUp(ctx context.Context, parent *patchv1alpha1.PatchPlan, children []patchv1alpha1.PatchPlan, nodes []corev1.Node, versions map[string]release.Version) (message, created string, err error) {
+	var newest *patchv1alpha1.PatchPlan
+	var target release.Version
+	for i := range children {
+		v, err := release.ParseVersion(children[i].Spec.Target.TalosVersion)
+		if err == nil && (newest == nil || v.Compare(target) > 0) {
+			newest, target = &children[i], v
+		}
+	}
+	if newest == nil {
+		return "", "", nil
+	}
+	version := newest.Spec.Target.TalosVersion
+
+	taken := map[string]bool{}
+	failedIn := map[string]string{}
+	var annotations map[string]string
+	for i := range children {
+		c := &children[i]
+		taken[c.Name] = true
+		if c.Spec.Target.TalosVersion != version {
+			continue
+		}
+		if thread := c.Annotations[patchv1alpha1.AnnotationSlackThread]; thread != "" {
+			annotations = map[string]string{
+				patchv1alpha1.AnnotationSlackChannel: c.Annotations[patchv1alpha1.AnnotationSlackChannel],
+				patchv1alpha1.AnnotationSlackThread:  thread,
+			}
+		}
+		jobs, err := r.listPatchJobs(ctx, c.Name)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to list PatchJobs of %s: %w", c.Name, err)
+		}
+		for j := range jobs {
+			if jobs[j].Status.Phase == patchv1alpha1.PatchJobPhaseFailed {
+				failedIn[jobs[j].Spec.NodeName] = c.Name
+			}
+		}
+	}
+
+	var hostnames, notes []string
+	for i := range nodes {
+		n := &nodes[i]
+		v := versions[n.Name]
+		if v.Compare(target) >= 0 {
+			continue
+		}
+		hostname := n.Labels[corev1.LabelHostname]
+		switch {
+		case failedIn[n.Name] != "":
+			notes = append(notes, fmt.Sprintf("Node %s still runs Talos %s; its PatchJob in %s failed, delete the failed job to retry it", n.Name, v, failedIn[n.Name]))
+		case hostname == "":
+			notes = append(notes, fmt.Sprintf("Node %s still runs Talos %s but has no %s label to catch it up", n.Name, v, corev1.LabelHostname))
+		default:
+			hostnames = append(hostnames, hostname)
+		}
+	}
+	if len(hostnames) > 0 {
+		slices.Sort(hostnames)
+		if created, err = r.createCatchUpPlan(ctx, parent, version, hostnames, annotations, taken); err != nil {
+			return "", "", err
+		}
+		notes = append([]string{fmt.Sprintf("Created catch-up PatchPlan %s for Talos %s on %s", created, version, strings.Join(hostnames, ", "))}, notes...)
+		log.FromContext(ctx).Info("created catch-up PatchPlan for lagging nodes", "plan", created, "version", version, "nodes", hostnames)
+	}
+	return strings.Join(notes, "; "), created, nil
+}
+
+// createCatchUpPlan creates the child that rolls out version to the given hostnames only. It keeps the
+// template's selector, so a node that left the pool meanwhile is not patched.
+func (r *PatchPlanReconciler) createCatchUpPlan(ctx context.Context, parent *patchv1alpha1.PatchPlan, version string, hostnames []string, annotations map[string]string, taken map[string]bool) (string, error) {
+	name := ""
+	for n := 1; name == "" || taken[name]; n++ {
+		name = fmt.Sprintf("%s-%d", childPlanName(parent, version), n)
+	}
+	child := newChildPlan(parent, name, version)
+	child.Annotations = annotations
+	selector := parent.Spec.NodeSelector.DeepCopy()
+	if selector == nil {
+		selector = &metav1.LabelSelector{}
+	}
+	selector.MatchExpressions = append(selector.MatchExpressions, metav1.LabelSelectorRequirement{
+		Key: corev1.LabelHostname, Operator: metav1.LabelSelectorOpIn, Values: hostnames,
+	})
+	child.Spec.NodeSelector = selector
+
+	if err := r.Create(ctx, child); err != nil {
+		return "", fmt.Errorf("failed to create PatchPlan %s: %w", name, err)
+	}
+	return name, nil
 }
 
 func childPlanName(parent *patchv1alpha1.PatchPlan, version string) string {
 	return fmt.Sprintf("%s-%s", parent.Name, version)
 }
 
-// createChildPlan creates the PatchPlan that rolls out version. The child deliberately has no owner
-// reference, so deleting the template leaves its plans and their PatchJobs in place. It reports
-// false if the plan already exists. A non-nil approvalMessage is the Slack release message, in whose thread the
-// plan reports its progress.
-func (r *PatchPlanReconciler) createChildPlan(ctx context.Context, parent *patchv1alpha1.PatchPlan, version string, approvalMessage *patchv1alpha1.SlackMessageRef) (string, bool, error) {
+// newChildPlan builds a child of the template that rolls out version. The child deliberately has no
+// owner reference, so deleting the template leaves its plans and their PatchJobs in place.
+func newChildPlan(parent *patchv1alpha1.PatchPlan, name, version string) *patchv1alpha1.PatchPlan {
 	child := &patchv1alpha1.PatchPlan{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   childPlanName(parent, version),
+			Name:   name,
 			Labels: map[string]string{patchv1alpha1.LabelParentPlan: parent.Name},
 		},
 		Spec: *parent.Spec.DeepCopy(),
 	}
+	child.Spec.Target.AutoUpdate = nil
+	child.Spec.Target.TalosVersion = version
+	child.Spec.Paused = false
+	child.Spec.Cancelled = false
+	return child
+}
+
+// createChildPlan creates the PatchPlan that rolls out version. It reports false if the plan already
+// exists. A non-nil approvalMessage is the Slack release message, in whose thread the plan reports
+// its progress.
+func (r *PatchPlanReconciler) createChildPlan(ctx context.Context, parent *patchv1alpha1.PatchPlan, version string, approvalMessage *patchv1alpha1.SlackMessageRef) (string, bool, error) {
+	child := newChildPlan(parent, childPlanName(parent, version), version)
 	if approvalMessage != nil && approvalMessage.MessageTS != "" {
 		child.Annotations = map[string]string{
 			patchv1alpha1.AnnotationSlackChannel: approvalMessage.ChannelID,
 			patchv1alpha1.AnnotationSlackThread:  approvalMessage.MessageTS,
 		}
 	}
-	child.Spec.Target.AutoUpdate = nil
-	child.Spec.Target.TalosVersion = version
-	child.Spec.Paused = false
-	child.Spec.Cancelled = false
 
 	if err := r.Create(ctx, child); err != nil {
 		if errors.IsAlreadyExists(err) {
