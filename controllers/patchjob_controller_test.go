@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -343,6 +344,56 @@ func TestPatchJobDrainTimesOutWhenPodsRemain(t *testing.T) {
 	if h.node().Spec.Unschedulable {
 		t.Error("node left cordoned after drain timeout")
 	}
+}
+
+func TestPatchJobDrainEvictsPodsThatAppearAfterTheFirstPass(t *testing.T) {
+	newPod := func(owners []metav1.OwnerReference) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "late", Namespace: "default", OwnerReferences: owners},
+			Spec:       corev1.PodSpec{NodeName: "n1"},
+		}
+	}
+	draining := func(t *testing.T) *jobHarness {
+		h := newJobHarness(t, "v1.10.0")
+		h.step() // init
+		h.step() // health gate
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseDraining)
+		return h
+	}
+	podGone := func(h *jobHarness) bool {
+		var p corev1.Pod
+		err := h.r.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "late"}, &p)
+		return apierrors.IsNotFound(err)
+	}
+
+	t.Run("a managed pod is evicted while draining", func(t *testing.T) {
+		h := draining(t)
+		if err := h.r.Create(context.Background(), newPod(managedBy)); err != nil {
+			t.Fatal(err)
+		}
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseDraining)
+		if !podGone(h) {
+			t.Fatal("pod that appeared after the first drain pass was not evicted")
+		}
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseUpgrading)
+	})
+
+	t.Run("a pod without a controller fails the job and releases the cordon", func(t *testing.T) {
+		h := draining(t)
+		if err := h.r.Create(context.Background(), newPod(nil)); err != nil {
+			t.Fatal(err)
+		}
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseFailed)
+		if !strings.Contains(h.job().Status.Message, "drain refused") {
+			t.Fatalf("message %q does not say the drain was refused", h.job().Status.Message)
+		}
+		if podGone(h) {
+			t.Fatal("unmanaged pod was evicted although evictUnmanagedPods is off")
+		}
+		if h.node().Spec.Unschedulable {
+			t.Fatal("node left cordoned after the drain was refused")
+		}
+	})
 }
 
 func TestPatchJobWalksKubernetesUpgradeToCompleted(t *testing.T) {

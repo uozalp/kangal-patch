@@ -380,6 +380,15 @@ func drainTimeout(plan *patchv1alpha1.PatchPlan) time.Duration {
 	return drain.DefaultTimeout
 }
 
+// drainOptions returns the plan's drain settings.
+func drainOptions(plan *patchv1alpha1.PatchPlan) drain.DrainOptions {
+	return drain.DrainOptions{
+		RespectPDBs:    plan.Spec.RespectPDBs,
+		EvictUnmanaged: plan.Spec.EvictUnmanagedPods,
+		Timeout:        drainTimeout(plan),
+	}
+}
+
 // startDrain cordons the node and initiates the drain process
 func (r *PatchJobReconciler) startDrain(ctx context.Context, patchJob *patchv1alpha1.PatchJob) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -402,11 +411,7 @@ func (r *PatchJobReconciler) startDrain(ctx context.Context, patchJob *patchv1al
 	logger.Info("node cordoned", "node", patchJob.Spec.NodeName)
 
 	// Start drain operation
-	drainOpts := drain.DrainOptions{
-		RespectPDBs:    patchPlan.Spec.RespectPDBs,
-		EvictUnmanaged: patchPlan.Spec.EvictUnmanagedPods,
-		Timeout:        drainTimeout(patchPlan),
-	}
+	drainOpts := drainOptions(patchPlan)
 
 	if patchJob.Status.DrainStartTime == nil {
 		patchJob.Status.DrainStartTime = &metav1.Time{Time: time.Now()}
@@ -469,6 +474,15 @@ func (r *PatchJobReconciler) waitForDrain(ctx context.Context, patchJob *patchv1
 		if start := patchJob.Status.DrainStartTime; start != nil && time.Since(start.Time) > timeout {
 			return r.failJob(ctx, original, patchJob, "drain timed out",
 				fmt.Errorf("pods still on node after %s", timeout))
+		}
+
+		// Pods that tolerate the cordon, or landed on the node after the first pass, come back or stay
+		// and would never leave on their own, so evict what is left on every poll. A PDB refusal
+		// (blocked) is retried on the next poll like the pods that are still terminating.
+		if _, err := drainer.DrainNode(ctx, patchJob.Spec.NodeName, drainOptions(patchPlan)); stderrors.Is(err, drain.ErrUnmanagedPods) {
+			return r.failJob(ctx, original, patchJob, "drain refused", err)
+		} else if err != nil {
+			return r.retryOrFail(ctx, original, patchJob, "failed to drain node", err)
 		}
 		logger.Info("node still draining", "node", patchJob.Spec.NodeName)
 		return ctrl.Result{RequeueAfter: requeueForDrainCheck}, nil
