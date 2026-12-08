@@ -366,7 +366,7 @@ type HooksSpec struct {
 	Post []Hook `json:"post,omitempty"`
 }
 
-// Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+// Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
 // (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
 type Hook struct {
 	// Name identifies the hook within its list.
@@ -384,15 +384,24 @@ type Hook struct {
 	// +optional
 	Args []string `json:"args,omitempty"`
 
-	// ServiceAccountName is the ServiceAccount the hook runs as, in the operator namespace.
+	// ServiceAccountName is the ServiceAccount the hook runs as, in the hook's namespace.
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+
+	// Namespace is where the hook's Job runs; ServiceAccountName, EnvFrom and secretKeyRef are
+	// resolved there. It must be one of the namespaces the operator allows for hooks
+	// (--hook-namespaces); with none, hooks are rejected. Required when the operator allows more
+	// than one; it may only be omitted when exactly one is allowed.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
 
 	// Env sets environment variables of the hook container.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
-	// EnvFrom sets environment variables from Secrets or ConfigMaps in the operator namespace.
+	// EnvFrom sets environment variables from Secrets or ConfigMaps in the hook's namespace.
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 
@@ -983,8 +992,13 @@ type HookStatus struct {
 	Stage HookStage `json:"stage"`
 	Name  string    `json:"name"`
 
-	// Job is the name of the hook's Job in the operator namespace.
+	// Job is the name of the hook's Job.
 	Job string `json:"job"`
+
+	// Namespace is the namespace of the hook's Job; empty when the hook was rejected before a Job
+	// was created.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
 
 	Phase HookPhase `json:"phase"`
 

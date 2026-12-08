@@ -95,6 +95,142 @@ func TestPlanPreHookFailureFailsPlanAndRunsPostHooks(t *testing.T) {
 	}
 }
 
+func TestHookNamespaceResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		hookNS  string
+		want    string
+		wantErr string
+	}{
+		{"none allowed rejects a hook without a namespace", nil, "", "", "no hook namespace is allowed"},
+		{"none allowed rejects the operator namespace", nil, testNamespace, "", "no hook namespace is allowed"},
+		{"the operator namespace is allowed when the admin lists it", []string{testNamespace}, "", testNamespace, ""},
+		{"a single namespace is the default", []string{"hooks-a"}, "", "hooks-a", ""},
+		{"several allowed: the hook picks one", []string{"hooks-a", "hooks-b"}, "hooks-b", "hooks-b", ""},
+		{"several allowed: omitting it is an error, not the first entry", []string{"hooks-a", "hooks-b"}, "", "", "namespace is required, allowed: hooks-a, hooks-b"},
+		{"several allowed: another namespace is rejected", []string{"hooks-a", "hooks-b"}, "kube-system", "", `"kube-system" is not allowed`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &PatchPlanReconciler{Namespace: testNamespace, HookNamespaces: tc.allowed}
+			got, err := r.hookNamespace(&patchv1alpha1.Hook{Name: "h", Namespace: tc.hookNS})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("namespace = %q, err = %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestHookRunsInItsNamespaceAndIsObservedThere(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{Hooks: &patchv1alpha1.HooksSpec{
+		Pre: []patchv1alpha1.Hook{{Name: "backup", Image: "tool", Namespace: "hooks-a"}},
+	}})
+	node := testNode("w-1")
+	r := testReconciler(t, plan, &node)
+	r.HookNamespaces = []string{"hooks-a", "hooks-b"}
+	ctx := context.Background()
+
+	reconcileHooks(t, r, plan)
+	if n := len(hookJobs(t, r)); n != 0 {
+		t.Fatalf("%d Job(s) in the operator namespace, want none", n)
+	}
+	var job batchv1.Job
+	key := types.NamespacedName{Namespace: "hooks-a", Name: hookJobName(plan.Name, "", patchv1alpha1.HookPre, "backup")}
+	if err := r.Get(ctx, key, &job); err != nil {
+		t.Fatalf("hook Job not in hooks-a: %v", err)
+	}
+	if st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "backup"); st.Namespace != "hooks-a" {
+		t.Fatalf("recorded namespace = %q, want hooks-a", st.Namespace)
+	}
+
+	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: batchv1.JobComplete, Status: corev1.ConditionTrue})
+	if err := r.Status().Update(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	reconcileHooks(t, r, plan)
+	if st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "backup"); st.Phase != patchv1alpha1.HookSucceeded {
+		t.Fatalf("hook phase = %s (%s), want Succeeded once its Job in hooks-a completed", st.Phase, st.Message)
+	}
+}
+
+func TestHookRunningInANamespaceThatIsNoLongerAllowedFails(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{Hooks: &patchv1alpha1.HooksSpec{
+		Pre: []patchv1alpha1.Hook{{Name: "backup", Image: "tool"}},
+	}})
+	node := testNode("w-1")
+	r := testReconciler(t, plan, &node)
+	reconcileHooks(t, r, plan)
+
+	r.HookNamespaces = nil
+	reconcileHooks(t, r, plan)
+	st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "backup")
+	if st.Phase != patchv1alpha1.HookFailed || !strings.Contains(st.Message, "no longer allowed") {
+		t.Fatalf("hook = %s (%s), want Failed instead of waiting for a Job it cannot observe", st.Phase, st.Message)
+	}
+}
+
+func TestHookWithoutNamespaceIsRejectedWhenSeveralAreAllowed(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{Hooks: &patchv1alpha1.HooksSpec{
+		Pre:  []patchv1alpha1.Hook{{Name: "pause-ci", Image: "tool"}},
+		Post: []patchv1alpha1.Hook{{Name: "resume-ci", Image: "tool", Namespace: "hooks-a"}},
+	}})
+	node := testNode("w-1")
+	r := testReconciler(t, plan, &node)
+	r.HookNamespaces = []string{"hooks-a", "hooks-b"}
+
+	reconcileHooks(t, r, plan)
+	reconcileHooks(t, r, plan)
+	reconcileHooks(t, r, plan)
+
+	st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "pause-ci")
+	if st == nil || st.Phase != patchv1alpha1.HookFailed || !strings.Contains(st.Message, "namespace is required") {
+		t.Fatalf("pre hook status = %+v, want Failed because its namespace is missing", st)
+	}
+	if plan.Status.Phase != patchv1alpha1.PatchPhaseFailed {
+		t.Fatalf("phase = %s, want Failed", plan.Status.Phase)
+	}
+	if n := len(hookJobs(t, r)); n != 0 {
+		t.Fatalf("%d Job(s) in the operator namespace, want none", n)
+	}
+	if post := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPost, "resume-ci"); post == nil || post.Namespace != "hooks-a" {
+		t.Fatalf("post hook = %+v, want it started in hooks-a", post)
+	}
+}
+
+func TestCheckHookNamespacesFailsPreflight(t *testing.T) {
+	r := &PatchPlanReconciler{Namespace: testNamespace, HookNamespaces: []string{"hooks-a", "hooks-b"}}
+	spec := &patchv1alpha1.PatchPlanSpec{
+		Hooks: &patchv1alpha1.HooksSpec{Pre: []patchv1alpha1.Hook{{Name: "ok", Image: "tool", Namespace: "hooks-a"}}},
+		Groups: map[string]patchv1alpha1.GroupSpec{"database": {Hooks: &patchv1alpha1.HooksSpec{
+			Pre:  []patchv1alpha1.Hook{{Name: "snapshot", Image: "tool"}},
+			Post: []patchv1alpha1.Hook{{Name: "verify", Image: "tool", Namespace: "kube-system"}},
+		}}},
+	}
+
+	res := &preflightResult{}
+	r.checkHookNamespaces(spec, res)
+	if len(res.failures) != 2 || res.failures[0].reason != reasonInvalidHookNamespace {
+		t.Fatalf("failures = %+v, want two InvalidHookNamespace", res.failures)
+	}
+	if m := res.failures[0].message + res.failures[1].message; !strings.Contains(m, "snapshot (group database, pre)") || !strings.Contains(m, "verify (group database, post)") {
+		t.Fatalf("messages %q do not name the hooks", m)
+	}
+
+	spec.Groups["database"].Hooks.Pre[0].Namespace = "hooks-b"
+	spec.Groups["database"].Hooks.Post[0].Namespace = "hooks-b"
+	res = &preflightResult{}
+	r.checkHookNamespaces(spec, res)
+	if len(res.failures) != 0 || len(res.passed) != 1 {
+		t.Fatalf("failures = %+v passed = %v, want a pass", res.failures, res.passed)
+	}
+}
+
 // lagJobCache hides Jobs from cached reads, as an informer that has not seen them yet.
 type lagJobCache struct{ client.Client }
 

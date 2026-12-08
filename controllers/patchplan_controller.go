@@ -39,6 +39,8 @@ type PatchPlanReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	Namespace string
+	// HookNamespaces are the namespaces hook Jobs may run in. Empty means hooks are rejected.
+	HookNamespaces []string
 	// Discovery is used for the Kubernetes API health check during preflight.
 	Discovery discovery.DiscoveryInterface
 	// Releases lists upstream Talos releases for auto-update templates.
@@ -297,13 +299,16 @@ func (r *PatchPlanReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&patchv1alpha1.PatchPlan{}).
 		Watches(&patchv1alpha1.PatchPlan{}, handler.EnqueueRequestsFromMapFunc(parentPlanRequest)). // child plans wake their auto-update template
 		Owns(&patchv1alpha1.PatchJob{}).
-		Owns(&batchv1.Job{}). // hook Jobs
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles})
+	// Without hook namespaces there are no hook Jobs, and the operator has no rights to watch them.
+	if len(r.HookNamespaces) > 0 {
+		b = b.Owns(&batchv1.Job{}) // hook Jobs
+	}
+	return b.Complete(r)
 }
 
 // parentPlanRequest maps a child PatchPlan to the auto-update template that created it.

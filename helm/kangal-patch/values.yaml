@@ -80,6 +80,13 @@ rbac:
   #     verbs: ["get", "list"]
   extraRules: []
 
+# Namespaces PatchPlan hooks may run their Jobs in. They must already exist; the chart grants the
+# operator Job rights in each, and PatchPlan hooks name one with `namespace` (optional only when there
+# is exactly one). Keep them free of the operator's ServiceAccount and Secrets. Empty rejects every
+# hook; list the release namespace here only if hooks may run next to the operator.
+hooks:
+  namespaces: []
+
 # Slack approval of auto-update releases (see the README). Disabled unless channelID is set.
 slack:
   # Secret with the keys bot-token (xoxb-) and app-token (xapp-)

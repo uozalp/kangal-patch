@@ -2,10 +2,13 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +30,7 @@ const (
 	hookUser        = 65532
 )
 
-// +kubebuilder:rbac:groups=batch,namespace=kangal-patch,resources=jobs,verbs=get;list;watch;create
+// Jobs are only created in the hook namespaces (--hook-namespaces), where the Helm chart grants get, list, watch and create.
 
 // hooksOf returns the hooks of group, or of the plan when group is empty.
 func hooksOf(spec *patchv1alpha1.PatchPlanSpec, group string) *patchv1alpha1.HooksSpec {
@@ -184,7 +187,13 @@ func (r *PatchPlanReconciler) runHooks(ctx context.Context, patchPlan *patchv1al
 		h := &hooks[i]
 		st := findHookStatus(patchPlan.Status.Hooks, group, stage, h.Name)
 		if st == nil {
-			return hookLabel(group, stage, h.Name), r.startHook(ctx, patchPlan, group, stage, h)
+			if err := r.startHook(ctx, patchPlan, group, stage, h); err != nil {
+				return hookLabel(group, stage, h.Name), err
+			}
+			// A rejected hook is recorded as Failed right away and handled like any failed hook below.
+			if st = findHookStatus(patchPlan.Status.Hooks, group, stage, h.Name); st.Phase == patchv1alpha1.HookRunning {
+				return hookLabel(group, stage, h.Name), nil
+			}
 		}
 		if st.Phase == patchv1alpha1.HookRunning {
 			running, err := r.observeHook(ctx, patchPlan, *st)
@@ -207,22 +216,79 @@ func hookLabel(group string, stage patchv1alpha1.HookStage, name string) string 
 	return fmt.Sprintf("%s (group %s, %s)", name, group, stage)
 }
 
+// hookNamespace returns the namespace h runs in. Hooks never run in a namespace the admin has not
+// listed, not even the operator namespace. The namespace may only be omitted when exactly one is
+// allowed; it is never picked by list order.
+func (r *PatchPlanReconciler) hookNamespace(h *patchv1alpha1.Hook) (string, error) {
+	allowed := r.HookNamespaces
+	switch {
+	case len(allowed) == 0:
+		return "", errors.New("no hook namespace is allowed; set hooks.namespaces (--hook-namespaces)")
+	case h.Namespace == "" && len(allowed) == 1:
+		return allowed[0], nil
+	case h.Namespace == "":
+		return "", fmt.Errorf("namespace is required, allowed: %s", strings.Join(allowed, ", "))
+	case !slices.Contains(allowed, h.Namespace):
+		return "", fmt.Errorf("namespace %q is not allowed, allowed: %s", h.Namespace, strings.Join(allowed, ", "))
+	}
+	return h.Namespace, nil
+}
+
+// checkHookNamespaces fails preflight for any hook, of the plan or a group, whose namespace is
+// missing or not allowed, so the plan stops before a node is touched and no post hook is lost later.
+func (r *PatchPlanReconciler) checkHookNamespaces(spec *patchv1alpha1.PatchPlanSpec, res *preflightResult) {
+	checked, failed := 0, false
+	check := func(group string, stage patchv1alpha1.HookStage, hooks []patchv1alpha1.Hook) {
+		for i := range hooks {
+			checked++
+			if _, err := r.hookNamespace(&hooks[i]); err != nil {
+				res.fail(reasonInvalidHookNamespace, "hook %s: %v", hookLabel(group, stage, hooks[i].Name), err)
+				failed = true
+			}
+		}
+	}
+	for _, group := range append([]string{""}, slices.Sorted(maps.Keys(spec.Groups))...) {
+		if hooks := hooksOf(spec, group); hooks != nil {
+			check(group, patchv1alpha1.HookPre, hooks.Pre)
+			check(group, patchv1alpha1.HookPost, hooks.Post)
+		}
+	}
+	if checked > 0 && !failed {
+		res.pass("%d hook(s) use an allowed namespace", checked)
+	}
+}
+
 // startHook creates the hook's Job and records it as Running. The Job name is derived from the hook,
-// so a create repeated after a restart finds the existing Job.
+// so a create repeated after a restart finds the existing Job. A hook whose namespace is not allowed
+// is recorded as Failed instead, without creating anything.
 func (r *PatchPlanReconciler) startHook(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, group string, stage patchv1alpha1.HookStage, h *patchv1alpha1.Hook) error {
-	job := r.hookJob(patchPlan, group, stage, h)
+	namespace, err := r.hookNamespace(h)
+	if err != nil {
+		label := hookLabel(group, stage, h.Name)
+		r.event(patchPlan, corev1.EventTypeWarning, "HookFailed", "hook %s rejected: %v", label, err)
+		log.FromContext(ctx).Info("hook rejected", "hook", h.Name, "group", group, "stage", stage, "reason", err.Error())
+		return r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
+			now := metav1.Now()
+			s.Hooks = append(s.Hooks, patchv1alpha1.HookStatus{
+				Group: group, Stage: stage, Name: h.Name, Job: hookJobName(patchPlan.Name, group, stage, h.Name),
+				Phase: patchv1alpha1.HookFailed, Message: err.Error(), StartTime: now, CompletionTime: &now,
+			})
+		})
+	}
+
+	job := r.hookJob(patchPlan, group, stage, h, namespace)
 	if err := ctrl.SetControllerReference(patchPlan, job, r.Scheme); err != nil {
 		return err
 	}
 	if err := r.Create(ctx, job); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("failed to create hook Job %s: %w", job.Name, err)
+		return fmt.Errorf("failed to create hook Job %s/%s: %w", namespace, job.Name, err)
 	}
 
 	r.event(patchPlan, corev1.EventTypeNormal, "HookStarted", "hook %s started as Job %s/%s", hookLabel(group, stage, h.Name), job.Namespace, job.Name)
-	log.FromContext(ctx).Info("started hook", "hook", h.Name, "group", group, "stage", stage, "job", job.Name)
+	log.FromContext(ctx).Info("started hook", "hook", h.Name, "group", group, "stage", stage, "job", job.Name, "namespace", namespace)
 	return r.updateStatus(ctx, patchPlan, func(s *patchv1alpha1.PatchPlanStatus) {
 		s.Hooks = append(s.Hooks, patchv1alpha1.HookStatus{
-			Group: group, Stage: stage, Name: h.Name, Job: job.Name,
+			Group: group, Stage: stage, Name: h.Name, Job: job.Name, Namespace: namespace,
 			Phase: patchv1alpha1.HookRunning, StartTime: metav1.Now(),
 		})
 	})
@@ -232,20 +298,25 @@ func (r *PatchPlanReconciler) startHook(ctx context.Context, patchPlan *patchv1a
 // enforces the timeout itself through activeDeadlineSeconds, so a timed out hook fails like any other.
 func (r *PatchPlanReconciler) observeHook(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, st patchv1alpha1.HookStatus) (bool, error) {
 	var job batchv1.Job
-	key := types.NamespacedName{Namespace: r.Namespace, Name: st.Job}
+	key := types.NamespacedName{Namespace: st.Namespace, Name: st.Job}
 	phase, message := patchv1alpha1.HookFailed, "Job "+st.Job+" was deleted"
-	err := r.Get(ctx, key, &job)
-	if apierrors.IsNotFound(err) {
-		// The Job cache can lag behind the plan cache, so confirm the deletion against the API server.
-		err = r.APIReader.Get(ctx, key, &job)
-	}
-	if err == nil {
-		var finished bool
-		if phase, message, finished = jobOutcome(&job); !finished {
-			return true, nil
+	if !slices.Contains(r.HookNamespaces, key.Namespace) {
+		// The operator has no rights and no cache there, so the Job can never be observed.
+		message = fmt.Sprintf("Job %s cannot be observed: namespace %q is no longer allowed for hooks", st.Job, key.Namespace)
+	} else {
+		err := r.Get(ctx, key, &job)
+		if apierrors.IsNotFound(err) {
+			// The Job cache can lag behind the plan cache, so confirm the deletion against the API server.
+			err = r.APIReader.Get(ctx, key, &job)
 		}
-	} else if !apierrors.IsNotFound(err) {
-		return false, err
+		if err == nil {
+			var finished bool
+			if phase, message, finished = jobOutcome(&job); !finished {
+				return true, nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return false, err
+		}
 	}
 
 	label := hookLabel(st.Group, st.Stage, st.Name)
@@ -277,9 +348,9 @@ func jobOutcome(job *batchv1.Job) (patchv1alpha1.HookPhase, string, bool) {
 	return "", "", false
 }
 
-// hookJob builds the Job of a hook: hardened, bounded by the hook timeout and removed together with
-// the plan's other history after spec.retention.history.
-func (r *PatchPlanReconciler) hookJob(patchPlan *patchv1alpha1.PatchPlan, group string, stage patchv1alpha1.HookStage, h *patchv1alpha1.Hook) *batchv1.Job {
+// hookJob builds the Job of a hook in namespace: hardened, bounded by the hook timeout and removed
+// together with the plan's other history after spec.retention.history.
+func (r *PatchPlanReconciler) hookJob(patchPlan *patchv1alpha1.PatchPlan, group string, stage patchv1alpha1.HookStage, h *patchv1alpha1.Hook, namespace string) *batchv1.Job {
 	timeout := patchv1alpha1.DefaultHookTimeout
 	if h.Timeout != nil {
 		timeout = h.Timeout.Duration
@@ -289,7 +360,7 @@ func (r *PatchPlanReconciler) hookJob(patchPlan *patchv1alpha1.PatchPlan, group 
 		labels[patchv1alpha1.LabelGroup] = group
 	}
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: hookJobName(patchPlan.Name, group, stage, h.Name), Namespace: r.Namespace, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: hookJobName(patchPlan.Name, group, stage, h.Name), Namespace: namespace, Labels: labels},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr.To(ptr.Deref(h.BackoffLimit, 0)),
 			ActiveDeadlineSeconds:   ptr.To(int64(timeout.Seconds())),

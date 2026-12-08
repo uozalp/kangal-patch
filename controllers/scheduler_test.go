@@ -61,7 +61,7 @@ func testReconciler(t *testing.T, objs ...client.Object) *PatchPlanReconciler {
 			return []string{o.(*patchv1alpha1.PatchJob).Spec.PatchPlanRef}
 		}).
 		WithObjects(objs...).Build()
-	return &PatchPlanReconciler{Client: c, APIReader: c, Scheme: s, Namespace: testNamespace}
+	return &PatchPlanReconciler{Client: c, APIReader: c, Scheme: s, Namespace: testNamespace, HookNamespaces: []string{testNamespace}}
 }
 
 func listJobNodes(t *testing.T, r *PatchPlanReconciler) []string {
@@ -522,7 +522,7 @@ func TestHookJobTTLClampsVeryLongRetention(t *testing.T) {
 	plan := testPlan(patchv1alpha1.PatchPlanSpec{
 		Retention: patchv1alpha1.RetentionSpec{History: metav1.Duration{Duration: 876000 * time.Hour}},
 	})
-	job := testReconciler(t, plan).hookJob(plan, "", patchv1alpha1.HookStage("pre"), &patchv1alpha1.Hook{Name: "h"})
+	job := testReconciler(t, plan).hookJob(plan, "", patchv1alpha1.HookStage("pre"), &patchv1alpha1.Hook{Name: "h"}, testNamespace)
 	if ttl := *job.Spec.TTLSecondsAfterFinished; ttl <= 0 {
 		t.Fatalf("ttl = %d, want a positive value for a 100 year retention", ttl)
 	}

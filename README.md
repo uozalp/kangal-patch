@@ -505,6 +505,7 @@ Before the first `PatchJob` of a plan is created, the controller runs these chec
 - The Kubernetes API reports ready (`/readyz`).
 - The Talos credentials work against the configured endpoints and have the `os:admin` role (checked with an empty dry-run `ApplyConfiguration`, which changes nothing), and every selected node answers on the Talos API.
 - The Talos installer image exists in the registry for nodes that still need the upgrade.
+- Every hook runs in an allowed [hook namespace](#hook-namespaces).
 - The Talos/Kubernetes support matrix accepts the combination every node ends up with (the target
   versions, or the version a node keeps if only the other one changes). The current combination is reported.
 
@@ -689,7 +690,8 @@ RBAC; the Talos credentials must allow the image pull (`os:operator` or higher).
 
 ### Hooks
 
-Hooks run your own containers as Kubernetes Jobs in the operator namespace, for example to take a
+Hooks run your own containers as Kubernetes Jobs, in the hook namespaces the cluster admin allows
+(see [Hook namespaces](#hook-namespaces); without any, hooks are rejected), for example to take a
 backup or pause other automation while nodes are patched. Plan hooks run around the whole rollout,
 group hooks around one group. Each list runs in order, one hook at a time.
 
@@ -701,7 +703,8 @@ spec:
         image: example/tool:1.0
         command: ["sh", "-c"]
         args: ["ci pause"]
-        serviceAccountName: hook-runner  # in the operator namespace; you create it and its RBAC
+        namespace: hooks-ci              # a hook namespace; optional only when exactly one is allowed
+        serviceAccountName: hook-runner  # in that namespace; you create it and its RBAC
         envFrom:
           - secretRef: {name: ci-token}
         timeout: 10m                     # default 10m; the Job fails after it (activeDeadlineSeconds)
@@ -739,11 +742,30 @@ Hook containers run as user and group `65532` with a read-only root filesystem (
 is mounted), all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp
 profile, which satisfies the `restricted` Pod Security Standard.
 
-> **Security:** creating a PatchPlan with hooks means running any container with any ServiceAccount
-> of the operator namespace. Only let trusted users create or edit PatchPlans.
+> **Security:** a hook can use any ServiceAccount and Secret of its namespace, so hooks only run in
+> the [hook namespaces](#hook-namespaces) the admin allows. Only let trusted users create or edit PatchPlans.
 
-Events: `HookStarted`, `HookSucceeded`, `HookFailed`. RBAC: `get`, `list`, `watch` and `create` on
-`batch` Jobs in the operator namespace.
+Events: `HookStarted`, `HookSucceeded`, `HookFailed`.
+
+#### Hook namespaces
+
+Hooks run only in namespaces the admin allows, never in the operator namespace unless it is listed.
+Without any, hooks are rejected. The namespaces must exist; keep them free of the operator's
+ServiceAccount and Secrets.
+
+```bash
+helm upgrade --install kangal-patch ./helm/kangal-patch -n kangal-patch \
+  --set 'hooks.namespaces={hooks-backup,hooks-ci}'   # operator flag: --hook-namespaces
+```
+
+The chart grants the operator `get`, `list`, `watch` and `create` on `batch` Jobs in each namespace.
+Without Helm, create that Role and RoleBinding yourself. The ServiceAccounts, RBAC and Secrets a hook
+needs are yours to create in its namespace.
+
+A hook sets its namespace with `namespace`, which may only be left out when exactly one namespace is
+allowed. A missing or disallowed namespace fails preflight (`InvalidHookNamespace`). It is checked
+again when the Job is created; the hook is then recorded as `Failed` with the reason. Any PatchPlan
+author can use any allowed namespace.
 
 ### Auto-update
 
@@ -1019,6 +1041,7 @@ because a kubelet must never run newer than the control plane it connects to.
 | `--slack-channel-id` | - | Slack channel for release approvals; enables [Slack approval](#slack-approval) |
 | `--slack-approvers` | - | Comma-separated Slack user IDs allowed to approve or reject |
 | `--slack-required-approvals` | `1` | Approvals a release needs |
+| `--hook-namespaces` | - | Comma-separated namespaces hook Jobs may run in, see [Hook namespaces](#hook-namespaces); empty rejects every hook |
 
 The Slack tokens are read from the `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` environment variables.
 
@@ -1050,8 +1073,8 @@ kubectl get patchplan <name> -o jsonpath='{.status.conditions}' | jq
 ```
 
 Common causes: missing or malformed credentials Secret, unreachable Talos endpoints, installer
-image not found in the registry, another active plan targeting the same nodes, or an unsupported
-Talos/Kubernetes combination.
+image not found in the registry, another active plan targeting the same nodes, an unsupported
+Talos/Kubernetes combination, or a hook whose `namespace` is missing or not allowed.
 
 ### A PatchJob is stuck in `Rebooting`
 

@@ -2,8 +2,10 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -16,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -49,6 +52,7 @@ func main() {
 	var enableLeaderElection bool
 	var slackChannelID, slackApprovers string
 	var slackRequired int
+	var hookNamespaces string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -56,6 +60,7 @@ func main() {
 	flag.StringVar(&slackChannelID, "slack-channel-id", "", "Slack channel that release approvals are posted to. The bot and app tokens come from SLACK_BOT_TOKEN and SLACK_APP_TOKEN.")
 	flag.StringVar(&slackApprovers, "slack-approvers", "", "Comma-separated Slack user IDs allowed to approve or reject releases.")
 	flag.IntVar(&slackRequired, "slack-required-approvals", 1, "Number of approvals a release needs.")
+	flag.StringVar(&hookNamespaces, "hook-namespaces", "", "Comma-separated namespaces hook Jobs may run in; a hook names one of them with its namespace field, which may only be omitted when there is exactly one. Empty means hooks are rejected.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -69,13 +74,28 @@ func main() {
 		operatorNamespace = "default"
 	}
 
+	hookNamespaceList, err := parseHookNamespaces(hookNamespaces)
+	if err != nil {
+		setupLog.Error(err, "invalid --hook-namespaces")
+		os.Exit(1)
+	}
+
+	// Hook Jobs are only cached, and only watched, in the hook namespaces; none means no hooks.
+	cacheByObject := map[client.Object]cache.ByObject{
+		&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
+	}
+	if len(hookNamespaceList) > 0 {
+		jobNamespaces := map[string]cache.Config{}
+		for _, ns := range hookNamespaceList {
+			jobNamespaces[ns] = cache.Config{}
+		}
+		cacheByObject[&batchv1.Job{}] = cache.ByObject{Namespaces: jobNamespaces}
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
-		// Leases and hook Jobs are only used in the operator namespace; node heartbeat Leases must not be cached.
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
-			&batchv1.Job{}:          {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
-		}},
+		// Leases are only used in the operator namespace and must not be cached cluster-wide (node heartbeats).
+		Cache: cache.Options{ByObject: cacheByObject},
 		// Secrets, the kube-proxy DaemonSet and per-node Pod lists (server-side spec.nodeName selector) bypass the cache so it holds no cluster-wide Pods/Secrets.
 		Client:                        client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &appsv1.DaemonSet{}, &corev1.Pod{}}}},
 		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
@@ -103,13 +123,14 @@ func main() {
 		Required:  slackRequired,
 	}
 	planReconciler := &controllers.PatchPlanReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Namespace: operatorNamespace,
-		Discovery: discoveryClient,
-		Releases:  &release.Fetcher{HTTPClient: &http.Client{Timeout: 30 * time.Second}},
-		APIReader: mgr.GetAPIReader(),
-		Recorder:  mgr.GetEventRecorder("kangal-patch"),
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Namespace:      operatorNamespace,
+		HookNamespaces: hookNamespaceList,
+		Discovery:      discoveryClient,
+		Releases:       &release.Fetcher{HTTPClient: &http.Client{Timeout: 30 * time.Second}},
+		APIReader:      mgr.GetAPIReader(),
+		Recorder:       mgr.GetEventRecorder("kangal-patch"),
 	}
 	if slackCfg.Set() {
 		if err := slackCfg.Validate(); err != nil {
@@ -156,4 +177,20 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// parseHookNamespaces splits the --hook-namespaces value and rejects names that are not valid
+// namespace names.
+func parseHookNamespaces(value string) ([]string, error) {
+	var namespaces []string
+	for _, ns := range strings.Split(value, ",") {
+		if ns = strings.TrimSpace(ns); ns == "" {
+			continue
+		}
+		if msgs := validation.IsDNS1123Label(ns); len(msgs) > 0 {
+			return nil, fmt.Errorf("%q is not a valid namespace name: %s", ns, strings.Join(msgs, "; "))
+		}
+		namespaces = append(namespaces, ns)
+	}
+	return namespaces, nil
 }

@@ -259,7 +259,7 @@ spec:
                             cancelled. A failure is recorded and the next post hook still runs.
                           items:
                             description: |-
-                              Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+                              Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
                               (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
                             properties:
                               args:
@@ -443,7 +443,7 @@ spec:
                                 type: array
                               envFrom:
                                 description: EnvFrom sets environment variables from
-                                  Secrets or ConfigMaps in the operator namespace.
+                                  Secrets or ConfigMaps in the hook's namespace.
                                 items:
                                   description: EnvFromSource represents the source
                                     of a set of ConfigMaps or Secrets
@@ -500,9 +500,18 @@ spec:
                                 maxLength: 63
                                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                 type: string
+                              namespace:
+                                description: |-
+                                  Namespace is where the hook's Job runs; ServiceAccountName, EnvFrom and secretKeyRef are
+                                  resolved there. It must be one of the namespaces the operator allows for hooks
+                                  (--hook-namespaces); with none, hooks are rejected. Required when the operator allows more
+                                  than one; it may only be omitted when exactly one is allowed.
+                                maxLength: 63
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
                               serviceAccountName:
                                 description: ServiceAccountName is the ServiceAccount
-                                  the hook runs as, in the operator namespace.
+                                  the hook runs as, in the hook's namespace.
                                 type: string
                               timeout:
                                 description: Timeout is how long the hook Job may
@@ -524,7 +533,7 @@ spec:
                             the group (group hooks); the remaining pre hooks are skipped.
                           items:
                             description: |-
-                              Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+                              Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
                               (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
                             properties:
                               args:
@@ -708,7 +717,7 @@ spec:
                                 type: array
                               envFrom:
                                 description: EnvFrom sets environment variables from
-                                  Secrets or ConfigMaps in the operator namespace.
+                                  Secrets or ConfigMaps in the hook's namespace.
                                 items:
                                   description: EnvFromSource represents the source
                                     of a set of ConfigMaps or Secrets
@@ -765,9 +774,18 @@ spec:
                                 maxLength: 63
                                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                 type: string
+                              namespace:
+                                description: |-
+                                  Namespace is where the hook's Job runs; ServiceAccountName, EnvFrom and secretKeyRef are
+                                  resolved there. It must be one of the namespaces the operator allows for hooks
+                                  (--hook-namespaces); with none, hooks are rejected. Required when the operator allows more
+                                  than one; it may only be omitted when exactly one is allowed.
+                                maxLength: 63
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
                               serviceAccountName:
                                 description: ServiceAccountName is the ServiceAccount
-                                  the hook runs as, in the operator namespace.
+                                  the hook runs as, in the hook's namespace.
                                 type: string
                               timeout:
                                 description: Timeout is how long the hook Job may
@@ -1005,7 +1023,7 @@ spec:
                       cancelled. A failure is recorded and the next post hook still runs.
                     items:
                       description: |-
-                        Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+                        Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
                         (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
                       properties:
                         args:
@@ -1185,7 +1203,7 @@ spec:
                           type: array
                         envFrom:
                           description: EnvFrom sets environment variables from Secrets
-                            or ConfigMaps in the operator namespace.
+                            or ConfigMaps in the hook's namespace.
                           items:
                             description: EnvFromSource represents the source of a
                               set of ConfigMaps or Secrets
@@ -1242,9 +1260,18 @@ spec:
                           maxLength: 63
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
+                        namespace:
+                          description: |-
+                            Namespace is where the hook's Job runs; ServiceAccountName, EnvFrom and secretKeyRef are
+                            resolved there. It must be one of the namespaces the operator allows for hooks
+                            (--hook-namespaces); with none, hooks are rejected. Required when the operator allows more
+                            than one; it may only be omitted when exactly one is allowed.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
                         serviceAccountName:
                           description: ServiceAccountName is the ServiceAccount the
-                            hook runs as, in the operator namespace.
+                            hook runs as, in the hook's namespace.
                           type: string
                         timeout:
                           description: Timeout is how long the hook Job may run before
@@ -1266,7 +1293,7 @@ spec:
                       the group (group hooks); the remaining pre hooks are skipped.
                     items:
                       description: |-
-                        Hook is a container run as a Kubernetes Job in the operator namespace, as a non-root user
+                        Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
                         (65532) with all capabilities dropped and a read-only root filesystem; /tmp is writable.
                       properties:
                         args:
@@ -1446,7 +1473,7 @@ spec:
                           type: array
                         envFrom:
                           description: EnvFrom sets environment variables from Secrets
-                            or ConfigMaps in the operator namespace.
+                            or ConfigMaps in the hook's namespace.
                           items:
                             description: EnvFromSource represents the source of a
                               set of ConfigMaps or Secrets
@@ -1503,9 +1530,18 @@ spec:
                           maxLength: 63
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
+                        namespace:
+                          description: |-
+                            Namespace is where the hook's Job runs; ServiceAccountName, EnvFrom and secretKeyRef are
+                            resolved there. It must be one of the namespaces the operator allows for hooks
+                            (--hook-namespaces); with none, hooks are rejected. Required when the operator allows more
+                            than one; it may only be omitted when exactly one is allowed.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
                         serviceAccountName:
                           description: ServiceAccountName is the ServiceAccount the
-                            hook runs as, in the operator namespace.
+                            hook runs as, in the hook's namespace.
                           type: string
                         timeout:
                           description: Timeout is how long the hook Job may run before
@@ -2304,12 +2340,16 @@ spec:
                         for plan hooks.
                       type: string
                     job:
-                      description: Job is the name of the hook's Job in the operator
-                        namespace.
+                      description: Job is the name of the hook's Job.
                       type: string
                     message:
                       type: string
                     name:
+                      type: string
+                    namespace:
+                      description: |-
+                        Namespace is the namespace of the hook's Job; empty when the hook was rejected before a Job
+                        was created.
                       type: string
                     phase:
                       description: HookPhase is the state of a hook Job.

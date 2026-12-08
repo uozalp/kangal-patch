@@ -205,8 +205,9 @@ spec:
     timeout: 10m                 # default 10m; then it counts as one failure and the node is upgraded without pre-pull
 
   # ---------------------------------------------------------------------------
-  # Hooks (max 16 per list): containers run as Jobs in the operator namespace,
-  # one at a time, as non-root with a read-only root filesystem (/tmp writable).
+  # Hooks (max 16 per list): containers run as Jobs in an allowed hook namespace
+  # (operator flag --hook-namespaces; hooks are rejected when unset), one at
+  # a time, as non-root with a read-only root filesystem (/tmp writable).
   # Pre hooks run before the first node is touched; post hooks after the plan
   # completed, failed or was cancelled.
   # ---------------------------------------------------------------------------
@@ -216,7 +217,8 @@ spec:
         image: example/tool:1.0
         command: ["sh", "-c"]
         args: ["ci pause"]
-        serviceAccountName: hook-runner   # in the operator namespace; you create it and its RBAC
+        namespace: hooks-ci               # required when two or more hook namespaces are allowed
+        serviceAccountName: hook-runner   # in that namespace; you create it and its RBAC
         env:
           - name: CLUSTER
             value: talos-prod

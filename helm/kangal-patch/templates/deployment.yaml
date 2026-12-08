@@ -39,6 +39,9 @@ spec:
         {{- end }}        
         - --health-probe-bind-address={{ .Values.controllerManager.healthProbe.bindAddress }}
         - --metrics-bind-address={{ .Values.controllerManager.metrics.bindAddress }}
+        {{- if .Values.hooks.namespaces }}
+        - --hook-namespaces={{ join "," .Values.hooks.namespaces }}
+        {{- end }}
         {{- if .Values.slack.channelID }}
         - --slack-channel-id={{ .Values.slack.channelID }}
         - --slack-approvers={{ join "," .Values.slack.approvers }}
