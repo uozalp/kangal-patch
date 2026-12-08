@@ -89,19 +89,16 @@ func (r *PatchJobReconciler) healthGateReason(ctx context.Context, talosClient t
 		return "node is not Ready", nil
 	}
 
-	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, nil)
+	controlPlane, err := nodeutil.ListControlPlaneNodes(ctx, r.Client)
 	if err != nil {
 		return "", err
 	}
 	var controlPlaneAddrs []string
-	for i := range nodes {
-		if !nodeutil.IsControlPlane(&nodes[i]) {
-			continue
+	for i := range controlPlane {
+		if !nodeutil.IsReady(&controlPlane[i]) {
+			return fmt.Sprintf("control plane node %s is not Ready", controlPlane[i].Name), nil
 		}
-		if !nodeutil.IsReady(&nodes[i]) {
-			return fmt.Sprintf("control plane node %s is not Ready", nodes[i].Name), nil
-		}
-		addr, err := nodeutil.GetNodeInternalIP(&nodes[i])
+		addr, err := nodeutil.GetNodeInternalIP(&controlPlane[i])
 		if err != nil {
 			return "", err
 		}
@@ -128,15 +125,13 @@ func (r *PatchPlanReconciler) controlPlaneBusy(ctx context.Context, node *corev1
 	if !nodeutil.IsControlPlane(node) {
 		return "", nil
 	}
-	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, nil)
+	controlPlaneNodes, err := nodeutil.ListControlPlaneNodes(ctx, r.Client)
 	if err != nil {
 		return "", err
 	}
 	controlPlane := map[string]bool{}
-	for i := range nodes {
-		if nodeutil.IsControlPlane(&nodes[i]) {
-			controlPlane[nodes[i].Name] = true
-		}
+	for i := range controlPlaneNodes {
+		controlPlane[controlPlaneNodes[i].Name] = true
 	}
 
 	var jobs patchv1alpha1.PatchJobList

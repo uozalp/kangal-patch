@@ -3,6 +3,7 @@ package nodeutil
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +26,15 @@ func GetNodeInternalIP(node *corev1.Node) (string, error) {
 func IsControlPlane(node *corev1.Node) bool {
 	_, ok := node.Labels["node-role.kubernetes.io/control-plane"]
 	return ok
+}
+
+// ListControlPlaneNodes returns every control plane node of the cluster.
+func ListControlPlaneNodes(ctx context.Context, c client.Client) ([]corev1.Node, error) {
+	nodes, err := ListMatchingNodes(ctx, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(nodes, func(n corev1.Node) bool { return !IsControlPlane(&n) }), nil
 }
 
 // IsReady reports whether the node's Ready condition is True.

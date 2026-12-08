@@ -215,17 +215,11 @@ func (r *PatchPlanReconciler) warnTwoControlPlaneNodes(ctx context.Context, roll
 	if len(rollout.ControlPlaneNodes()) == 0 {
 		return nil
 	}
-	nodes, err := nodeutil.ListMatchingNodes(ctx, r.Client, nil)
+	controlPlane, err := nodeutil.ListControlPlaneNodes(ctx, r.Client)
 	if err != nil {
 		return err
 	}
-	controlPlane := 0
-	for i := range nodes {
-		if nodeutil.IsControlPlane(&nodes[i]) {
-			controlPlane++
-		}
-	}
-	if controlPlane == 2 {
+	if len(controlPlane) == 2 {
 		res.pass("WARNING: the cluster has exactly 2 control plane nodes; etcd loses quorum and the Kubernetes API is unavailable while one of them reboots")
 	}
 	return nil

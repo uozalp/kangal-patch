@@ -426,6 +426,21 @@ func TestPatchJobHealthGate(t *testing.T) {
 		}
 	})
 
+	t.Run("waits while another control plane node is not Ready", func(t *testing.T) {
+		h := setup(t, nil)
+		other := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "cp-2", Labels: map[string]string{cpLabel: ""}},
+			Status:     corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.0.2"}}},
+		}
+		if err := h.r.Create(context.Background(), other); err != nil {
+			t.Fatal(err)
+		}
+		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseHealthGate)
+		if msg := h.job().Status.Message; !strings.Contains(msg, "control plane node cp-2 is not Ready") {
+			t.Fatalf("message %q does not name the unready control plane node", msg)
+		}
+	})
+
 	t.Run("group opts out of the etcd check", func(t *testing.T) {
 		h := setup(t, &patchv1alpha1.HealthGateSpec{Etcd: ptr.To(false)})
 		h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
