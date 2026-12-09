@@ -50,10 +50,11 @@ func healthChecksFor(spec *patchv1alpha1.PatchPlanSpec, group string) []scopedHe
 }
 
 // activeHealthChecks is healthChecksFor without the skipAfterPreHooks checks once a pre hook of the
-// plan or of group has started.
-func activeHealthChecks(patchPlan *patchv1alpha1.PatchPlan, group string) []scopedHealthCheck {
+// plan or of group, or one of nodeHooks' preNode hooks, has started.
+func activeHealthChecks(patchPlan *patchv1alpha1.PatchPlan, group string, nodeHooks []patchv1alpha1.HookStatus) []scopedHealthCheck {
 	checks := healthChecksFor(&patchPlan.Spec, group)
-	if !preHooksStarted(&patchPlan.Status, group) {
+	preNodeStarted := slices.ContainsFunc(nodeHooks, func(h patchv1alpha1.HookStatus) bool { return h.Stage == patchv1alpha1.HookPreNode })
+	if !preHooksStarted(&patchPlan.Status, group) && !preNodeStarted {
 		return checks
 	}
 	return slices.DeleteFunc(checks, func(c scopedHealthCheck) bool { return c.SkipAfterPreHooks })
@@ -92,7 +93,7 @@ func checkName(c scopedHealthCheck) string {
 // healthGate.timeout, status.healthCheckFailures grows by one, which failurePolicy counts like a
 // failed node, and the wait restarts.
 func (r *PatchPlanReconciler) gateOnHealthChecks(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, group string) (time.Duration, error) {
-	checks := activeHealthChecks(patchPlan, group)
+	checks := activeHealthChecks(patchPlan, group, nil)
 	if len(checks) == 0 && len(patchPlan.Status.HealthChecks) == 0 {
 		return 0, nil
 	}
@@ -235,9 +236,9 @@ func evaluateHealthCheck(ctx context.Context, reader client.Reader, c patchv1alp
 }
 
 // failingHealthCheck evaluates the plan-wide checks and those of group once, ignoring stableFor, and
-// returns why the first failing one fails, or "" when all pass.
-func failingHealthCheck(ctx context.Context, reader client.Reader, patchPlan *patchv1alpha1.PatchPlan, group string) string {
-	for _, c := range activeHealthChecks(patchPlan, group) {
+// returns why the first failing one fails, or "" when all pass. nodeHooks are the node's hooks.
+func failingHealthCheck(ctx context.Context, reader client.Reader, patchPlan *patchv1alpha1.PatchPlan, group string, nodeHooks []patchv1alpha1.HookStatus) string {
+	for _, c := range activeHealthChecks(patchPlan, group, nodeHooks) {
 		if passing, message := evaluateHealthCheck(ctx, reader, c.HealthCheck); !passing {
 			return fmt.Sprintf("health check %q: %s", checkName(c), message)
 		}

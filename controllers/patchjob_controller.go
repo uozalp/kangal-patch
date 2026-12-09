@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,6 +51,12 @@ type PatchJobReconciler struct {
 
 	// Recorder emits Kubernetes Events; nil disables them.
 	Recorder events.EventRecorder
+
+	// HookNamespaces are the namespaces node hook Jobs may run in. Empty means hooks are rejected.
+	HookNamespaces []string
+
+	// APIReader reads uncached; it confirms that a hook Job missing from the cache is gone.
+	APIReader client.Reader
 
 	// transientSince holds the time of the first unbroken run of transient errors per PatchJob.
 	// In-memory only: a controller restart simply restarts the retry window.
@@ -115,6 +122,12 @@ func (r *PatchJobReconciler) reconcilePhase(ctx context.Context, patchJob *patch
 	case patchv1alpha1.PatchJobPhaseHealthGate, patchv1alpha1.PatchJobPhasePostRebootHealth:
 		return r.waitForHealthGate(ctx, patchJob)
 
+	case patchv1alpha1.PatchJobPhasePreNodeHooks:
+		return r.runPreNodeHooks(ctx, patchJob)
+
+	case patchv1alpha1.PatchJobPhasePostNodeHooks:
+		return r.runPostNodeHooks(ctx, patchJob)
+
 	case patchv1alpha1.PatchJobPhasePending:
 		return r.startDrain(ctx, patchJob)
 
@@ -149,10 +162,14 @@ func (r *PatchJobReconciler) newTalosClient(cfg *talos.Config) (talosAPI, error)
 }
 
 func (r *PatchJobReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&patchv1alpha1.PatchJob{}).
-		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles}).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles})
+	// Without hook namespaces there are no hook Jobs, and the operator has no rights to watch them.
+	if len(r.HookNamespaces) > 0 {
+		b = b.Owns(&batchv1.Job{}) // node hook Jobs
+	}
+	return b.Complete(r)
 }
 
 // initJob initializes a new PatchJob with pending status
@@ -161,7 +178,7 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 	original := patchJob.DeepCopy()
 	patchJob.Status.StartTime = &metav1.Time{Time: time.Now()}
 
-	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, _ *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
+	return r.withTalos(ctx, original, patchJob, func(talosClient talosAPI, node *corev1.Node, nodeAddr string, patchPlan *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 		// Get current Talos and Kubernetes versions from the node
 		currentTalosVersion, err := talosClient.GetVersion(ctx, nodeAddr)
 		if err != nil {
@@ -236,7 +253,7 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseHealthGate
 			patchJob.Status.Message = "initialized, checking cluster health before drain"
 		} else {
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgradingKubernetes
+			enterNodeHooks(patchPlan, patchJob, patchv1alpha1.PatchJobPhaseUpgradingKubernetes)
 			patchJob.Status.Message = "initialized, ready to upgrade kubernetes"
 		}
 
@@ -289,8 +306,9 @@ func (r *PatchJobReconciler) retryOrFail(ctx context.Context, original, modified
 	return ctrl.Result{}, fmt.Errorf("%s (will retry): %w", message, err)
 }
 
-// failJob transitions a PatchJob to failed state and updates status. Before the reboot the node still
-// runs the old version, so the cordon is released; after it the node is left cordoned for inspection.
+// failJob fails the PatchJob, through its postNode hooks when it reached them. Before the reboot the
+// node still runs the old version, so the cordon is released; after it the node is left cordoned for
+// inspection.
 func (r *PatchJobReconciler) failJob(ctx context.Context, original, modified *patchv1alpha1.PatchJob, message string, err error) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	logger.Error(err, message)
@@ -302,15 +320,7 @@ func (r *PatchJobReconciler) failJob(ctx context.Context, original, modified *pa
 		}
 	}
 
-	modified.Status.Phase = patchv1alpha1.PatchJobPhaseFailed
-	modified.Status.Message = fmt.Sprintf("%s: %v", message, err)
-
-	if statusErr := r.patchStatus(ctx, original, modified); statusErr != nil {
-		logger.Error(statusErr, "failed to update status after failure")
-		return ctrl.Result{}, statusErr // retry so the failure is recorded
-	}
-
-	return ctrl.Result{}, nil
+	return r.finishNode(ctx, original, modified, patchv1alpha1.PatchJobPhaseFailed, fmt.Sprintf("%s: %v", message, err))
 }
 
 // patchStatus applies a status patch to the PatchJob, only updating changed fields.
@@ -769,19 +779,10 @@ func (r *PatchJobReconciler) waitForKubernetesUpgrade(ctx context.Context, patch
 	}
 
 	patchJob.Status.CurrentKubernetesVersion = kubernetesVersion
-	patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseCompleted
-	patchJob.Status.Message = "kubernetes upgrade completed successfully"
-
-	if err := r.patchStatus(ctx, original, patchJob); err != nil {
-		logger.Error(err, "failed to update status")
-		return ctrl.Result{}, err
-	}
-
 	logger.Info("kubernetes upgrade completed successfully",
 		"node", patchJob.Spec.NodeName,
 		"version", kubernetesVersion)
-
-	return ctrl.Result{}, nil
+	return r.finishNode(ctx, original, patchJob, patchv1alpha1.PatchJobPhaseCompleted, "kubernetes upgrade completed successfully")
 }
 
 // controlPlaneStaticPodsReady checks whether the kube-apiserver, kube-controller-manager and

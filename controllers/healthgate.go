@@ -40,7 +40,7 @@ func (r *PatchJobReconciler) waitForHealthGate(ctx context.Context, patchJob *pa
 			return r.retryOrFail(ctx, original, patchJob, "failed to check cluster health", err)
 		}
 		if reason == "" && postReboot {
-			reason = failingHealthCheck(ctx, r.Client, patchPlan, patchJob.Spec.Group)
+			reason = failingHealthCheck(ctx, r.Client, patchPlan, patchJob.Spec.Group, patchJob.Status.Hooks)
 		}
 
 		if reason != "" {
@@ -61,17 +61,21 @@ func (r *PatchJobReconciler) waitForHealthGate(ctx context.Context, patchJob *pa
 		}
 
 		recordEvent(r.Recorder, patchJob, corev1.EventTypeNormal, "HealthGatePassed", "node %s: cluster healthy", patchJob.Spec.NodeName)
-		patchJob.Status.HealthGateStartTime = nil
 		switch {
 		case !postReboot:
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhasePending
+			enterNodeHooks(patchPlan, patchJob, patchv1alpha1.PatchJobPhasePending)
 			patchJob.Status.Message = "health gate passed, ready to drain"
+			// PreNodeHooks keeps the start time to know it continues on the Talos path.
+			if patchJob.Status.Phase != patchv1alpha1.PatchJobPhasePreNodeHooks {
+				patchJob.Status.HealthGateStartTime = nil
+			}
 		case patchJob.Spec.Target.KubernetesVersion != "" && patchJob.Status.CurrentKubernetesVersion != patchJob.Spec.Target.KubernetesVersion:
+			patchJob.Status.HealthGateStartTime = nil
 			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgradingKubernetes
 			patchJob.Status.Message = "talos upgrade completed, ready to upgrade kubernetes"
 		default:
-			patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseCompleted
-			patchJob.Status.Message = "upgrade completed successfully"
+			patchJob.Status.HealthGateStartTime = nil
+			return r.finishNode(ctx, original, patchJob, patchv1alpha1.PatchJobPhaseCompleted, "upgrade completed successfully")
 		}
 		if err := r.patchStatus(ctx, original, patchJob); err != nil {
 			return ctrl.Result{}, err

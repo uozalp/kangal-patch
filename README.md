@@ -51,7 +51,7 @@ runs preflight checks, and rolls the change out group by group.
 - **Custom health checks** in CEL that hold the rollout until anything in the cluster is healthy
 - **Volume detach wait** after drain, so no PersistentVolume is still attached when a node reboots
 - **Image pre-pull** of the installer image before any node is cordoned
-- **Pre and post hooks** that run your Jobs around the rollout and around each group (backups, pausing CI)
+- **Pre and post hooks** that run your Jobs around the rollout, around each group and around each node (backups, pausing CI, muting monitoring for one host)
 - **Failure budgets** that halt or pause the rollout when a threshold is reached
 - **Maintenance windows** with date exclusions
 - **Auto-update** that follows upstream Talos releases, with a minimum release age, optionally approved in Slack
@@ -105,11 +105,12 @@ PatchPlan
 
 #### PatchJob phases
 
-`HealthGate` → `Pending` → `Draining` → (`WaitingForVolumeDetach`) → `Upgrading` → `Rebooting` → `PostRebootHealth` → `UpgradingKubernetes` → `ValidatingKubernetes` → `Completed` (or `Failed`).
+`HealthGate` → (`PreNodeHooks`) → `Pending` → `Draining` → (`WaitingForVolumeDetach`) → `Upgrading` → `Rebooting` → `PostRebootHealth` → `UpgradingKubernetes` → `ValidatingKubernetes` → (`PostNodeHooks`) → `Completed` (or `Failed`).
 Kubernetes phases only apply when `target.kubernetesVersion` is set; a Kubernetes-only upgrade
-starts at `UpgradingKubernetes`. See [Health gate](#health-gate) for the two health phases and
-[Volume detach](#volume-detach) for `WaitingForVolumeDetach`, which only appears when the drained
-node still has volumes attached.
+starts at `PreNodeHooks` or `UpgradingKubernetes`. See [Health gate](#health-gate) for the two
+health phases, [Volume detach](#volume-detach) for `WaitingForVolumeDetach`, which only appears
+when the drained node still has volumes attached, and [Hooks](#hooks) for `PreNodeHooks` and
+`PostNodeHooks`, which only appear when the plan has `preNode` or `postNode` hooks.
 
 ## Quick Start
 
@@ -505,7 +506,7 @@ Before the first `PatchJob` of a plan is created, the controller runs these chec
 - The Kubernetes API reports ready (`/readyz`).
 - The Talos credentials work against the configured endpoints and have the `os:admin` role (checked with an empty dry-run `ApplyConfiguration`, which changes nothing), and every selected node answers on the Talos API.
 - The Talos installer image exists in the registry for nodes that still need the upgrade.
-- Every hook runs in an allowed [hook namespace](#hook-namespaces).
+- Every hook runs in an allowed [hook namespace](#hook-namespaces) and sets no `env` name starting with `KANGAL_` (`ReservedHookEnv`).
 - The Talos/Kubernetes support matrix accepts the combination every node ends up with (the target
   versions, or the version a node keeps if only the other one changes). The current combination is reported.
 
@@ -690,82 +691,133 @@ RBAC; the Talos credentials must allow the image pull (`os:operator` or higher).
 
 ### Hooks
 
-Hooks run your own containers as Kubernetes Jobs, in the hook namespaces the cluster admin allows
-(see [Hook namespaces](#hook-namespaces); without any, hooks are rejected), for example to take a
-backup or pause other automation while nodes are patched. Plan hooks run around the whole rollout,
-group hooks around one group. Each list runs in order, one hook at a time.
+Hooks run your own containers as Kubernetes Jobs, for example to take a backup, pause CI or mute
+monitoring for the node being upgraded. They run only in the [hook namespaces](#hook-namespaces)
+the admin allows.
+
+| Stage | Runs |
+|-------|------|
+| `pre` | once before the plan, or before the group's first node |
+| `post` | once after the plan or group finished, also when it failed or was cancelled |
+| `preNode` | before each node, after its health gate and before it is cordoned |
+| `postNode` | after each node, after the post-reboot health gate (and Kubernetes upgrade), also when the node failed |
+
+All four stages can be set on the plan (`spec.hooks`), on a group (`spec.groups.<name>.hooks`), or
+both. `preNode` and `postNode` on the plan run for every node, also without declared groups; on a
+group they run only for that group's nodes. A group cannot turn off the plan's hooks; set the hooks
+only on the groups that need them instead.
+
+When both levels are set, they nest: plan `pre`/`preNode` before group `pre`/`preNode`, and group
+`post`/`postNode` before plan `post`/`postNode`. Each list runs in order, one hook at a time.
 
 ```yaml
 spec:
   hooks:
-    pre:                                 # after preflight, pre-pull and the first health check round, before any node is touched
+    pre:
       - name: pause-ci
         image: example/tool:1.0
-        command: ["sh", "-c"]
-        args: ["ci pause"]
-        namespace: hooks-ci              # a hook namespace; optional only when exactly one is allowed
-        serviceAccountName: hook-runner  # in that namespace; you create it and its RBAC
+        args: ["ci", "pause"]
+        namespace: hooks-ci              # optional when exactly one hook namespace is allowed
+        serviceAccountName: hook-runner  # optional, in the hook namespace
         envFrom:
           - secretRef: {name: ci-token}
-        timeout: 10m                     # default 10m; the Job fails after it (activeDeadlineSeconds)
-        backoffLimit: 0                  # default 0; pod retries within the timeout
+        timeout: 10m                     # default 10m
+        backoffLimit: 0                  # default 0
+        onFailure: Fail                  # default Fail; Ignore records the hook as Ignored and continues
     post:
       - name: resume-ci
         image: example/tool:1.0
         args: ["ci", "resume"]
+    preNode:
+      - name: mute
+        image: example/tool:1.0
+        args: ["mute", "$(KANGAL_NODE_NAME)"]
+    postNode:
+      - name: unmute
+        image: example/tool:1.0
+        args: ["unmute", "$(KANGAL_NODE_NAME)"]
   groups:
     database:
       selector: {matchLabels: {workload: database}}
       hooks:
-        pre:  [{name: snapshot, image: example/backup:1.0}]   # once, right before the group's first node
-        post: [{name: verify, image: example/backup:1.0}]     # once the group finished, success or not
+        pre: [{name: snapshot, image: example/backup:1.0}]
 ```
 
-| Hook | Runs | On failure |
-|------|------|------------|
-| plan `pre` | once, before the first node is scheduled (phase `PreHooks`) | the plan is `Failed`, no node is touched, later pre hooks are skipped; post hooks still run |
-| group `pre` | once, when the group is about to start, after earlier groups and their post hooks finished | the group is stopped (its nodes are never patched) and it counts once towards `failurePolicy`; other groups continue unless the policy halts or pauses the plan |
-| group `post` | once the group finished or was stopped, before the next group starts; on a terminal plan for every group that started | recorded, the next post hook still runs; the outcome does not change |
-| plan `post` | once the plan is `Completed`, `Failed` or `Cancelled`, if a plan pre hook ran or a node was scheduled | recorded, the outcome does not change |
+#### Failures
 
-Every hook started is recorded in `status.hooks` with its Job, phase and message, so a hook is never
-run twice, also not after an operator restart. Pre hooks still running when the plan is cancelled
-are awaited before the post hooks start. Pausing the plan never runs post hooks. Group post hooks
-and the next group wait for the maintenance window; post hooks of a finished plan do not. Finished
-hook Jobs are kept for `retention.history` (`ttlSecondsAfterFinished`) and deleted with the plan.
+| Stage | With `onFailure: Fail` |
+|-------|------------------------|
+| plan `pre` | the plan fails before any node is touched; post hooks still run |
+| group `pre` | the group is skipped and counts as one failure towards `failurePolicy` |
+| `preNode` | the node fails before it is cordoned and counts towards `failurePolicy`; its `postNode` hooks still run |
+| `post`, `postNode` | recorded; the remaining hooks still run and the result does not change |
 
-A health check with `skipAfterPreHooks: true` is only evaluated until a pre hook of the plan or of
-the group being scheduled has started, for checks a hook breaks on purpose (a maintenance flag on a
-storage system). It is skipped in later scheduling rounds and after reboots.
+With `onFailure: Ignore` the hook is recorded as `Ignored` and the rollout continues.
 
-Hook containers run as user and group `65532` with a read-only root filesystem (a writable `/tmp`
-is mounted), all capabilities dropped, no privilege escalation and the `RuntimeDefault` seccomp
-profile, which satisfies the `restricted` Pod Security Standard.
+#### Environment variables
 
-> **Security:** a hook can use any ServiceAccount and Secret of its namespace, so hooks only run in
-> the [hook namespaces](#hook-namespaces) the admin allows. Only let trusted users create or edit PatchPlans.
+Every hook container gets these variables. Names starting with `KANGAL_` are reserved; a hook that
+sets one in `env` fails preflight.
 
-Events: `HookStarted`, `HookSucceeded`, `HookFailed`.
+| Variable | Hooks | Value |
+|----------|-------|-------|
+| `KANGAL_PLAN` | all | PatchPlan name |
+| `KANGAL_STAGE` | all | `pre`, `post`, `preNode` or `postNode` |
+| `KANGAL_TARGET_TALOS_VERSION` | all | target Talos version, empty when not set |
+| `KANGAL_TARGET_KUBERNETES_VERSION` | all | target Kubernetes version, empty when not set |
+| `KANGAL_GROUP` | group and node hooks | the group (for node hooks: the node's group) |
+| `KANGAL_NODE_NAME` | node hooks | node name |
+| `KANGAL_NODE_UID` | node hooks | node UID |
+| `KANGAL_NODE_IP` | node hooks | node InternalIP |
+| `KANGAL_PROVIDER_ID` | node hooks | `spec.providerID`, empty on bare metal |
+| `KANGAL_NODE_TALOS_VERSION` | node hooks | Talos version of the node when the hook starts |
+| `KANGAL_NODE_KUBERNETES_VERSION` | node hooks | kubelet version of the node when the hook starts |
+| `KANGAL_NODE_RESULT` | `postNode` | `Completed` or `Failed` |
+
+#### Behaviour
+
+- A hook runs at most once per plan (`pre`, `post`) or per node (`preNode`, `postNode`), also across
+  operator restarts. Status is in `status.hooks` of the PatchPlan or PatchJob.
+- `postNode` hooks run for every node that reached its `preNode` hooks, so they may run after a
+  failed `preNode` hook. Make hooks idempotent.
+- A PatchJob deleted while it runs does not run its `postNode` hooks. Give a mute or maintenance
+  flag its own expiry.
+- Deleting a failed PatchJob to retry the node runs its node hooks again.
+- Node hooks hold the node's concurrency slot. Pause, cancel and the maintenance window do not stop
+  a node that has started.
+- Post hooks of a cancelled or finished plan wait for running pre hooks and, when the plan has node
+  hooks, for running nodes.
+- A health check with `skipAfterPreHooks: true` stops being evaluated once a `pre` hook of the plan
+  or group, or a `preNode` hook of the node, has started.
+- Finished hook Jobs are kept for `retention.history`.
+- Hook containers run as user `65532`, non-root, with a read-only root filesystem (`/tmp` is
+  writable), no capabilities and the `RuntimeDefault` seccomp profile (`restricted` Pod Security
+  Standard).
+
+Events: `HookStarted`, `HookSucceeded`, `HookFailed`, `HookFailureIgnored`.
+
+See [node-hooks-datadog.yaml](config/samples/node-hooks-datadog.yaml) for a hook pair that mutes
+Datadog for each node while it is upgraded.
 
 #### Hook namespaces
 
-Hooks run only in namespaces the admin allows, never in the operator namespace unless it is listed.
-Without any, hooks are rejected. The namespaces must exist; keep them free of the operator's
-ServiceAccount and Secrets.
+Hooks run only in namespaces the admin allows; without any, hooks are rejected. The namespaces must
+exist.
 
 ```bash
 helm upgrade --install kangal-patch ./helm/kangal-patch -n kangal-patch \
   --set 'hooks.namespaces={hooks-backup,hooks-ci}'   # operator flag: --hook-namespaces
 ```
 
-The chart grants the operator `get`, `list`, `watch` and `create` on `batch` Jobs in each namespace.
-Without Helm, create that Role and RoleBinding yourself. The ServiceAccounts, RBAC and Secrets a hook
-needs are yours to create in its namespace.
+The chart grants the operator `get`, `list`, `watch` and `create` on Jobs in each namespace; without
+Helm, create that Role and RoleBinding yourself. ServiceAccounts, RBAC and Secrets used by hooks are
+yours to create in the hook namespace.
 
-A hook sets its namespace with `namespace`, which may only be left out when exactly one namespace is
-allowed. A missing or disallowed namespace fails preflight (`InvalidHookNamespace`). It is checked
-again when the Job is created; the hook is then recorded as `Failed` with the reason. Any PatchPlan
-author can use any allowed namespace.
+A hook selects its namespace with `namespace`, which may be omitted only when exactly one namespace
+is allowed. A missing or disallowed namespace fails preflight (`InvalidHookNamespace`).
+
+> **Security:** a hook can use any ServiceAccount and Secret in its namespace. Keep hook namespaces
+> free of the operator's credentials and only let trusted users create or edit PatchPlans.
 
 ### Auto-update
 
@@ -987,6 +1039,7 @@ minors ahead of a worker's kubelet (the maximum
 | `prePull.concurrency` | int | Nodes pulling at the same time | `2` |
 | `prePull.timeout` | duration | How long a node may keep failing to pull before it counts as a failure | `10m` |
 | `hooks.pre` / `hooks.post` | []Hook | Jobs run before and after the rollout, see [Hooks](#hooks). Groups have their own `hooks` | `[]` |
+| `hooks.preNode` / `hooks.postNode` | []Hook | Jobs run before and after every node, see [Hooks](#hooks) | `[]` |
 | `talosConfig.endpoints` | []string | Talos API endpoints; list several control plane nodes | Endpoints of the Secret's talosconfig |
 | `talosConfig.secretRef` | object | Secret in the operator namespace with the Talos credentials | The `kangal-patch-talos` Secret, see [Provide Talos credentials](#1-provide-talos-credentials) |
 | `talosConfig.certExpiryWarningDays` | int | Preflight warns when the client certificate expires within this many days, `0` disables; never for Talos-reissued credentials | `14` |
@@ -1055,6 +1108,7 @@ Ready-to-apply manifests are in [config/samples](config/samples):
 | [simple-upgrade.yaml](config/samples/simple-upgrade.yaml) | Control plane first, then workers |
 | [controlplane-only.yaml](config/samples/controlplane-only.yaml) | Patch only the control plane |
 | [custom-groups.yaml](config/samples/custom-groups.yaml) | Custom rollout groups with a defined order |
+| [node-hooks-datadog.yaml](config/samples/node-hooks-datadog.yaml) | Mute Datadog for each node while it is upgraded |
 | [maintenance-window.yaml](config/samples/maintenance-window.yaml) | Restrict patching to maintenance windows |
 | [auto-update.yaml](config/samples/auto-update.yaml) | Follow upstream Talos releases |
 | [auto-update-slack-approval.yaml](config/samples/auto-update-slack-approval.yaml) | Auto-update with approval in Slack |
@@ -1074,7 +1128,8 @@ kubectl get patchplan <name> -o jsonpath='{.status.conditions}' | jq
 
 Common causes: missing or malformed credentials Secret, unreachable Talos endpoints, installer
 image not found in the registry, another active plan targeting the same nodes, an unsupported
-Talos/Kubernetes combination, or a hook whose `namespace` is missing or not allowed.
+Talos/Kubernetes combination, a hook whose `namespace` is missing or not allowed, or a hook `env`
+name starting with `KANGAL_`.
 
 ### A PatchJob is stuck in `Rebooting`
 

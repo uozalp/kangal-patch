@@ -522,7 +522,7 @@ func TestHookJobTTLClampsVeryLongRetention(t *testing.T) {
 	plan := testPlan(patchv1alpha1.PatchPlanSpec{
 		Retention: patchv1alpha1.RetentionSpec{History: metav1.Duration{Duration: 876000 * time.Hour}},
 	})
-	job := testReconciler(t, plan).hookJob(plan, "", patchv1alpha1.HookStage("pre"), &patchv1alpha1.Hook{Name: "h"}, testNamespace)
+	job := testReconciler(t, plan).hooks(plan).hookJob("", patchv1alpha1.HookPre, &patchv1alpha1.Hook{Name: "h"}, testNamespace)
 	if ttl := *job.Spec.TTLSecondsAfterFinished; ttl <= 0 {
 		t.Fatalf("ttl = %d, want a positive value for a 100 year retention", ttl)
 	}

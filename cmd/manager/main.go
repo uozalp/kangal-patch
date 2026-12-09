@@ -153,10 +153,12 @@ func main() {
 	}
 
 	if err = (&controllers.PatchJobReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Namespace: operatorNamespace,
-		Recorder:  mgr.GetEventRecorder("kangal-patch"),
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Namespace:      operatorNamespace,
+		HookNamespaces: hookNamespaceList,
+		APIReader:      mgr.GetAPIReader(),
+		Recorder:       mgr.GetEventRecorder("kangal-patch"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PatchJob")
 		os.Exit(1)

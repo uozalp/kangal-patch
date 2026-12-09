@@ -226,6 +226,56 @@ spec:
                   plan's healthGate.timeout counts from here
                 format: date-time
                 type: string
+              hooks:
+                description: |-
+                  Hooks records every preNode and postNode hook started for this node, so none is run twice.
+                  Group is empty for hooks declared on the plan.
+                items:
+                  description: HookStatus is the state of one hook.
+                  properties:
+                    completionTime:
+                      format: date-time
+                      type: string
+                    group:
+                      description: Group is the group that declares the hook; empty
+                        for plan hooks.
+                      type: string
+                    job:
+                      description: Job is the name of the hook's Job.
+                      type: string
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      description: |-
+                        Namespace is the namespace of the hook's Job; empty when the hook was rejected before a Job
+                        was created.
+                      type: string
+                    phase:
+                      description: HookPhase is the state of a hook Job.
+                      enum:
+                      - Running
+                      - Succeeded
+                      - Failed
+                      - Ignored
+                      type: string
+                    stage:
+                      description: |-
+                        HookStage is when a hook runs: before (pre) or after (post) the plan or group, or before
+                        (preNode) or after (postNode) each of its nodes.
+                      type: string
+                    startTime:
+                      format: date-time
+                      type: string
+                  required:
+                  - job
+                  - name
+                  - phase
+                  - stage
+                  - startTime
+                  type: object
+                type: array
               kubernetesUpgradeStartTime:
                 description: |-
                   KubernetesUpgradeStartTime is when the Kubernetes upgrade patch was applied; the plan's
@@ -236,11 +286,25 @@ spec:
                 description: Message contains human-readable message about current
                   state
                 type: string
+              nodeHooksStartTime:
+                description: |-
+                  NodeHooksStartTime is when the node reached its preNode hooks; from then on its postNode
+                  hooks run however the node ends.
+                format: date-time
+                type: string
+              nodeResult:
+                description: NodeResult is the outcome of the node, recorded while
+                  its postNode hooks run.
+                enum:
+                - Completed
+                - Failed
+                type: string
               phase:
                 description: Phase represents the current phase of the patch operation
                 enum:
                 - Pending
                 - HealthGate
+                - PreNodeHooks
                 - Draining
                 - WaitingForVolumeDetach
                 - Upgrading
@@ -248,6 +312,7 @@ spec:
                 - PostRebootHealth
                 - UpgradingKubernetes
                 - ValidatingKubernetes
+                - PostNodeHooks
                 - Completed
                 - Failed
                 type: string

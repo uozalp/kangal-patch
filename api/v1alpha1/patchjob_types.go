@@ -29,7 +29,7 @@ type PatchJobSpec struct {
 // PatchJobStatus defines the observed state of PatchJob
 type PatchJobStatus struct {
 	// Phase represents the current phase of the patch operation
-	// +kubebuilder:validation:Enum=Pending;HealthGate;Draining;WaitingForVolumeDetach;Upgrading;Rebooting;PostRebootHealth;UpgradingKubernetes;ValidatingKubernetes;Completed;Failed
+	// +kubebuilder:validation:Enum=Pending;HealthGate;PreNodeHooks;Draining;WaitingForVolumeDetach;Upgrading;Rebooting;PostRebootHealth;UpgradingKubernetes;ValidatingKubernetes;PostNodeHooks;Completed;Failed
 	Phase PatchJobPhase `json:"phase,omitempty"`
 
 	// Message contains human-readable message about current state
@@ -87,6 +87,21 @@ type PatchJobStatus struct {
 	// TargetKubernetesVersion is the extracted Kubernetes version tag for display (e.g., v1.32.4)
 	// +optional
 	TargetKubernetesVersion string `json:"targetKubernetesVersion,omitempty"`
+
+	// Hooks records every preNode and postNode hook started for this node, so none is run twice.
+	// Group is empty for hooks declared on the plan.
+	// +optional
+	Hooks []HookStatus `json:"hooks,omitempty"`
+
+	// NodeHooksStartTime is when the node reached its preNode hooks; from then on its postNode
+	// hooks run however the node ends.
+	// +optional
+	NodeHooksStartTime *metav1.Time `json:"nodeHooksStartTime,omitempty"`
+
+	// NodeResult is the outcome of the node, recorded while its postNode hooks run.
+	// +kubebuilder:validation:Enum=Completed;Failed
+	// +optional
+	NodeResult PatchJobPhase `json:"nodeResult,omitempty"`
 }
 
 // PatchJobPhase represents the phase of a patch job
@@ -95,6 +110,7 @@ type PatchJobPhase string
 const (
 	PatchJobPhasePending              PatchJobPhase = "Pending"
 	PatchJobPhaseHealthGate           PatchJobPhase = "HealthGate"
+	PatchJobPhasePreNodeHooks         PatchJobPhase = "PreNodeHooks"
 	PatchJobPhaseDraining             PatchJobPhase = "Draining"
 	PatchJobPhaseWaitingForVolumes    PatchJobPhase = "WaitingForVolumeDetach"
 	PatchJobPhaseUpgrading            PatchJobPhase = "Upgrading"
@@ -102,6 +118,7 @@ const (
 	PatchJobPhasePostRebootHealth     PatchJobPhase = "PostRebootHealth"
 	PatchJobPhaseUpgradingKubernetes  PatchJobPhase = "UpgradingKubernetes"
 	PatchJobPhaseValidatingKubernetes PatchJobPhase = "ValidatingKubernetes"
+	PatchJobPhasePostNodeHooks        PatchJobPhase = "PostNodeHooks"
 	PatchJobPhaseCompleted            PatchJobPhase = "Completed"
 	PatchJobPhaseFailed               PatchJobPhase = "Failed"
 )

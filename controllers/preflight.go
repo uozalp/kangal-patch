@@ -47,6 +47,7 @@ const (
 	reasonVersionJump                = "VersionJumpTooLarge"
 	reasonInvalidLabelValue          = "InvalidLabelValue"
 	reasonInvalidHookNamespace       = "InvalidHookNamespace"
+	reasonReservedHookEnv            = "ReservedHookEnv"
 )
 
 const (
@@ -183,7 +184,7 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	}
 
 	checkHealthCheckExpressions(&patchPlan.Spec, res)
-	r.checkHookNamespaces(&patchPlan.Spec, res)
+	r.checkHooks(&patchPlan.Spec, res)
 	checkLabelValues(patchPlan.Name, names, res)
 	checkUpgradeOrder(patchPlan.Spec.Target, rollout, res)
 	r.checkAPIServerSkew(patchPlan.Spec.Target, rollout, res)

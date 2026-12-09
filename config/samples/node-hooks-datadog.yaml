@@ -1,0 +1,68 @@
+apiVersion: kangalpatch.ozalp.dk/v1alpha1
+kind: PatchPlan
+metadata:
+  name: node-hooks-datadog
+spec:
+  target:
+    talosVersion: v1.11.6
+
+  # Mute Datadog for exactly the node being upgraded with a downtime, and lift it
+  # afterwards. A downtime mutes notifications for a scope and ends by itself; no
+  # monitor is edited.
+  #
+  # Prerequisites, in the hook namespace (operator flag --hook-namespaces):
+  #   kubectl -n kangal-hooks create secret generic datadog-api \
+  #     --from-literal=DD_API_KEY=... --from-literal=DD_APP_KEY=... --from-literal=DD_SITE=datadoghq.com
+  # The application key only needs the monitors_downtime permission. The hook
+  # pods need outbound HTTPS. The image needs sh, date, curl and jq and must run
+  # as non-root with a read-only root filesystem (only /tmp is writable).
+  #
+  # The Datadog host name may differ from the node name. On AWS it is commonly
+  # the instance ID; use SCOPE="host:${KANGAL_PROVIDER_ID##*/}" there.
+  hooks:
+    preNode:
+      - name: datadog-mute
+        image: example/curl-jq:1.0
+        namespace: kangal-hooks
+        envFrom:
+          - secretRef: {name: datadog-api}
+        onFailure: Ignore        # a failed mute must not stop the upgrade
+        timeout: 2m
+        command: ["sh", "-c"]
+        args:
+          - |
+            set -eu
+            SCOPE="host:${KANGAL_NODE_NAME}"
+            # Longer than drain and reboot, so alerting returns even if postNode never runs.
+            END=$(date -u -d "@$(( $(date +%s) + 2700 ))" +%Y-%m-%dT%H:%M:%SZ)
+            jq -n --arg scope "$SCOPE" --arg msg "kangalpatch ${KANGAL_PLAN} ${KANGAL_NODE_NAME}" --arg end "$END" \
+              '{data: {type: "downtime", attributes: {scope: $scope, message: $msg,
+                monitor_identifier: {monitor_tags: ["*"]}, mute_first_recovery_notification: true,
+                schedule: {end: $end}}}}' |
+            curl -fsS -X POST "https://api.${DD_SITE}/api/v2/downtime" \
+              -H "DD-API-KEY: ${DD_API_KEY}" -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+              -H "Content-Type: application/json" -d @- >/dev/null
+    postNode:
+      - name: datadog-unmute
+        image: example/curl-jq:1.0
+        namespace: kangal-hooks
+        envFrom:
+          - secretRef: {name: datadog-api}
+        onFailure: Ignore
+        timeout: 2m
+        command: ["sh", "-c"]
+        args:
+          - |
+            set -eu
+            SCOPE="host:${KANGAL_NODE_NAME}"
+            # The downtime ID of the preNode hook is not passed on, so find it by scope and message.
+            # shortcut: reads the first 100 active downtimes, page with page[offset] beyond that.
+            curl -fsS "https://api.${DD_SITE}/api/v2/downtime?current_only=true&page%5Blimit%5D=100" \
+              -H "DD-API-KEY: ${DD_API_KEY}" -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" |
+            jq -r --arg scope "$SCOPE" --arg msg "kangalpatch ${KANGAL_PLAN} ${KANGAL_NODE_NAME}" \
+              '.data[] | select(.attributes.scope == $scope and .attributes.message == $msg) | .id' |
+            while read -r id; do
+              curl -fsS -X DELETE "https://api.${DD_SITE}/api/v2/downtime/${id}" \
+                -H "DD-API-KEY: ${DD_API_KEY}" -H "DD-APPLICATION-KEY: ${DD_APP_KEY}"
+            done
+            echo "node ${KANGAL_NODE_NAME} finished: ${KANGAL_NODE_RESULT}"

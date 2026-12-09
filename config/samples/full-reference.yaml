@@ -83,6 +83,12 @@ spec:
         post:                    # once the group finished, success or not
           - name: verify
             image: example/backup:1.0
+        preNode:                 # before each node of this group, after the plan's preNode hooks
+          - name: lb-out
+            image: example/tool:1.0
+        postNode:                # after each node of this group, before the plan's postNode hooks
+          - name: lb-in
+            image: example/tool:1.0
             args: ["verify", "main-db"]
     workers:
       concurrency: 3
@@ -209,7 +215,10 @@ spec:
   # (operator flag --hook-namespaces; hooks are rejected when unset), one at
   # a time, as non-root with a read-only root filesystem (/tmp writable).
   # Pre hooks run before the first node is touched; post hooks after the plan
-  # completed, failed or was cancelled.
+  # completed, failed or was cancelled. preNode and postNode hooks run before
+  # and after every node. Every hook gets KANGAL_* variables (plan, stage,
+  # targets, group, and the node for node hooks); env names starting with
+  # KANGAL_ are reserved.
   # ---------------------------------------------------------------------------
   hooks:
     pre:
@@ -234,7 +243,17 @@ spec:
               name: ci-config
         timeout: 10m             # default 10m
         backoffLimit: 0          # default 0; pod retries within the timeout
+        onFailure: Fail          # default Fail; Ignore records the hook as Ignored and continues
     post:
       - name: resume-ci
         image: example/tool:1.0
         args: ["ci", "resume"]
+    preNode:                     # before each node, after its health gate and before cordon; failure fails the node
+      - name: mute
+        image: example/tool:1.0
+        args: ["mute", "$(KANGAL_NODE_NAME)"]
+        onFailure: Ignore
+    postNode:                    # after each node that reached preNode, success or failure (KANGAL_NODE_RESULT)
+      - name: unmute
+        image: example/tool:1.0
+        args: ["unmute", "$(KANGAL_NODE_NAME)"]

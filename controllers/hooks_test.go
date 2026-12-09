@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
+	"github.com/uozalp/kangal-patch/internal/scheduling"
 )
 
 // hookPlan returns a plan whose preflight has passed, so reconcileRollout goes straight to scheduling.
@@ -44,7 +45,7 @@ func finishHookJob(t *testing.T, r *PatchPlanReconciler, plan *patchv1alpha1.Pat
 	t.Helper()
 	ctx := context.Background()
 	var job batchv1.Job
-	if err := r.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: hookJobName(plan.Name, group, stage, name)}, &job); err != nil {
+	if err := r.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: hookJobName(plan.Name, group, string(stage), name)}, &job); err != nil {
 		t.Fatal(err)
 	}
 	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: outcome, Status: corev1.ConditionTrue, Reason: "Test"})
@@ -112,8 +113,7 @@ func TestHookNamespaceResolution(t *testing.T) {
 		{"several allowed: another namespace is rejected", []string{"hooks-a", "hooks-b"}, "kube-system", "", `"kube-system" is not allowed`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &PatchPlanReconciler{Namespace: testNamespace, HookNamespaces: tc.allowed}
-			got, err := r.hookNamespace(&patchv1alpha1.Hook{Name: "h", Namespace: tc.hookNS})
+			got, err := hookNamespace(tc.allowed, &patchv1alpha1.Hook{Name: "h", Namespace: tc.hookNS})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
@@ -141,7 +141,7 @@ func TestHookRunsInItsNamespaceAndIsObservedThere(t *testing.T) {
 		t.Fatalf("%d Job(s) in the operator namespace, want none", n)
 	}
 	var job batchv1.Job
-	key := types.NamespacedName{Namespace: "hooks-a", Name: hookJobName(plan.Name, "", patchv1alpha1.HookPre, "backup")}
+	key := types.NamespacedName{Namespace: "hooks-a", Name: hookJobName(plan.Name, "", string(patchv1alpha1.HookPre), "backup")}
 	if err := r.Get(ctx, key, &job); err != nil {
 		t.Fatalf("hook Job not in hooks-a: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestHookWithoutNamespaceIsRejectedWhenSeveralAreAllowed(t *testing.T) {
 	}
 }
 
-func TestCheckHookNamespacesFailsPreflight(t *testing.T) {
+func TestCheckHooksFailsPreflight(t *testing.T) {
 	r := &PatchPlanReconciler{Namespace: testNamespace, HookNamespaces: []string{"hooks-a", "hooks-b"}}
 	spec := &patchv1alpha1.PatchPlanSpec{
 		Hooks: &patchv1alpha1.HooksSpec{Pre: []patchv1alpha1.Hook{{Name: "ok", Image: "tool", Namespace: "hooks-a"}}},
@@ -214,7 +214,7 @@ func TestCheckHookNamespacesFailsPreflight(t *testing.T) {
 	}
 
 	res := &preflightResult{}
-	r.checkHookNamespaces(spec, res)
+	r.checkHooks(spec, res)
 	if len(res.failures) != 2 || res.failures[0].reason != reasonInvalidHookNamespace {
 		t.Fatalf("failures = %+v, want two InvalidHookNamespace", res.failures)
 	}
@@ -224,8 +224,16 @@ func TestCheckHookNamespacesFailsPreflight(t *testing.T) {
 
 	spec.Groups["database"].Hooks.Pre[0].Namespace = "hooks-b"
 	spec.Groups["database"].Hooks.Post[0].Namespace = "hooks-b"
+	spec.Hooks.PreNode = []patchv1alpha1.Hook{{Name: "mute", Image: "tool", Namespace: "hooks-a", Env: []corev1.EnvVar{{Name: "KANGAL_NODE_NAME"}}}}
 	res = &preflightResult{}
-	r.checkHookNamespaces(spec, res)
+	r.checkHooks(spec, res)
+	if len(res.failures) != 1 || res.failures[0].reason != reasonReservedHookEnv {
+		t.Fatalf("failures = %+v, want ReservedHookEnv", res.failures)
+	}
+
+	spec.Hooks.PreNode[0].Env = nil
+	res = &preflightResult{}
+	r.checkHooks(spec, res)
 	if len(res.failures) != 0 || len(res.passed) != 1 {
 		t.Fatalf("failures = %+v passed = %v, want a pass", res.failures, res.passed)
 	}
@@ -309,15 +317,19 @@ func TestSkipAfterPreHooksDropsCheckOncePreHooksStarted(t *testing.T) {
 	plan := testPlan(patchv1alpha1.PatchPlanSpec{HealthChecks: []patchv1alpha1.HealthCheck{
 		{Description: "storage", SkipAfterPreHooks: true}, {Description: "db"},
 	}})
-	if n := len(activeHealthChecks(plan, "workers")); n != 2 {
+	if n := len(activeHealthChecks(plan, "workers", nil)); n != 2 {
 		t.Fatalf("checks before pre hooks = %d, want 2", n)
 	}
 	plan.Status.Hooks = []patchv1alpha1.HookStatus{{Group: "other", Stage: patchv1alpha1.HookPre, Name: "x"}}
-	if n := len(activeHealthChecks(plan, "workers")); n != 2 {
+	if n := len(activeHealthChecks(plan, "workers", nil)); n != 2 {
 		t.Fatalf("checks after another group's pre hook = %d, want 2", n)
 	}
+	nodeHooks := []patchv1alpha1.HookStatus{{Stage: patchv1alpha1.HookPreNode, Name: "mute"}}
+	if checks := activeHealthChecks(plan, "workers", nodeHooks); len(checks) != 1 || checks[0].Description != "db" {
+		t.Fatalf("checks after the node's preNode hook = %+v, want only db", checks)
+	}
 	plan.Status.Hooks[0].Group = "workers"
-	if checks := activeHealthChecks(plan, "workers"); len(checks) != 1 || checks[0].Description != "db" {
+	if checks := activeHealthChecks(plan, "workers", nil); len(checks) != 1 || checks[0].Description != "db" {
 		t.Fatalf("checks after the group's pre hook = %+v, want only db", checks)
 	}
 }
@@ -327,15 +339,70 @@ func TestHookJobNameIsValidAndUnique(t *testing.T) {
 	long := strings.Repeat("plan", 20)
 	names := map[string]bool{}
 	for _, n := range []string{
-		hookJobName("plan", "", patchv1alpha1.HookPre, "backup"),
-		hookJobName("plan", "controlPlane", patchv1alpha1.HookPre, "backup"),
-		hookJobName("plan", "controlplane", patchv1alpha1.HookPre, "backup"),
-		hookJobName(long, "group", patchv1alpha1.HookPost, "backup"),
-		hookJobName(long, "group", patchv1alpha1.HookPost, "backup2"),
+		hookJobName("plan", "", string(patchv1alpha1.HookPre), "backup"),
+		hookJobName("plan", "controlPlane", string(patchv1alpha1.HookPre), "backup"),
+		hookJobName("plan", "controlplane", string(patchv1alpha1.HookPre), "backup"),
+		hookJobName(long, "group", string(patchv1alpha1.HookPost), "backup"),
+		hookJobName(long, "group", string(patchv1alpha1.HookPost), "backup2"),
 	} {
 		if len(n) > 63 || !valid.MatchString(n) || names[n] {
 			t.Fatalf("invalid or duplicate Job name %q", n)
 		}
 		names[n] = true
+	}
+}
+
+func TestIgnoredPlanPreHookLetsRolloutContinue(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{
+		Target: patchv1alpha1.TargetSpec{KubernetesVersion: "v1.34.0"},
+		Hooks:  &patchv1alpha1.HooksSpec{Pre: []patchv1alpha1.Hook{{Name: "pause-ci", Image: "tool", OnFailure: patchv1alpha1.HookOnFailureIgnore}}},
+	})
+	node := testNode("w-1")
+	r := testReconciler(t, plan, &node)
+
+	reconcileHooks(t, r, plan)
+	env := map[string]string{}
+	for _, e := range hookJobs(t, r)[0].Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["KANGAL_PLAN"] != "plan" || env["KANGAL_STAGE"] != "pre" || env["KANGAL_TARGET_KUBERNETES_VERSION"] != "v1.34.0" {
+		t.Fatalf("env = %v", env)
+	}
+	if _, ok := env["KANGAL_GROUP"]; ok {
+		t.Fatalf("plan hook got KANGAL_GROUP: %v", env)
+	}
+
+	finishHookJob(t, r, plan, "", patchv1alpha1.HookPre, "pause-ci", batchv1.JobFailed)
+	reconcileHooks(t, r, plan)
+	if st := findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPre, "pause-ci"); st.Phase != patchv1alpha1.HookIgnored {
+		t.Fatalf("hook phase = %s, want Ignored", st.Phase)
+	}
+	if got := listJobNodes(t, r); len(got) != 1 || plan.Status.Phase == patchv1alpha1.PatchPhaseFailed {
+		t.Fatalf("PatchJobs = %v phase = %s, want w-1 scheduled", got, plan.Status.Phase)
+	}
+}
+
+func TestFinishRolloutWaitsForNodesWhenThePlanHasNodeHooks(t *testing.T) {
+	plan := hookPlan(patchv1alpha1.PatchPlanSpec{Hooks: &patchv1alpha1.HooksSpec{
+		Post:     []patchv1alpha1.Hook{{Name: "resume-ci", Image: "tool"}},
+		PostNode: []patchv1alpha1.Hook{{Name: "unmute", Image: "tool"}},
+	}})
+	r := testReconciler(t, plan)
+	// Still before its node hooks, as on a plan cancelled while the node drains.
+	job := jobFor("w-1", "workers", patchv1alpha1.PatchJobPhaseDraining)
+	rollout := &scheduling.Rollout{}
+
+	if _, err := r.finishRollout(context.Background(), plan, rollout, jobsByNode(job)); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Status.Hooks) != 0 {
+		t.Fatalf("hooks = %+v, want no post hook while a node may still run its node hooks", plan.Status.Hooks)
+	}
+	job.Status.Phase = patchv1alpha1.PatchJobPhaseCompleted
+	if _, err := r.finishRollout(context.Background(), plan, rollout, jobsByNode(job)); err != nil {
+		t.Fatal(err)
+	}
+	if findHookStatus(plan.Status.Hooks, "", patchv1alpha1.HookPost, "resume-ci") == nil {
+		t.Fatalf("hooks = %+v, want the post hook started", plan.Status.Hooks)
 	}
 }

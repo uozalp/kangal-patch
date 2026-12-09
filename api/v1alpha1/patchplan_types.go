@@ -330,8 +330,9 @@ type PatchPlanSpec struct {
 	// +optional
 	PrePull *PrePullSpec `json:"prePull,omitempty"`
 
-	// Hooks are Jobs run before the first node is touched and after the plan finished. Groups may
-	// declare hooks of their own that run around that group.
+	// Hooks are Jobs run before the first node is touched and after the plan finished, and before
+	// and after every node. Groups may declare hooks of their own that run around that group and
+	// its nodes.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
 }
@@ -339,15 +340,28 @@ type PatchPlanSpec struct {
 // DefaultHookTimeout is how long a hook Job may run when its timeout is unset.
 const DefaultHookTimeout = 10 * time.Minute
 
-// HookStage is when a hook runs: before (pre) or after (post) the plan or group.
+// HookStage is when a hook runs: before (pre) or after (post) the plan or group, or before
+// (preNode) or after (postNode) each of its nodes.
 type HookStage string
 
 const (
-	HookPre  HookStage = "pre"
-	HookPost HookStage = "post"
+	HookPre      HookStage = "pre"
+	HookPost     HookStage = "post"
+	HookPreNode  HookStage = "preNode"
+	HookPostNode HookStage = "postNode"
 )
 
-// HooksSpec lists the hooks run before and after a plan or group, each list in order, one at a time.
+// HookOnFailure is what a failed hook does to the rollout.
+// +kubebuilder:validation:Enum=Fail;Ignore
+type HookOnFailure string
+
+const (
+	HookOnFailureFail   HookOnFailure = "Fail"
+	HookOnFailureIgnore HookOnFailure = "Ignore"
+)
+
+// HooksSpec lists the hooks run before and after a plan or group and before and after each of its
+// nodes, each list in order, one at a time.
 type HooksSpec struct {
 	// Pre hooks run before the first node is touched. A failure stops the rollout (plan hooks) or
 	// the group (group hooks); the remaining pre hooks are skipped.
@@ -364,6 +378,40 @@ type HooksSpec struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	Post []Hook `json:"post,omitempty"`
+
+	// PreNode hooks run before each node, after its health gate and before it is cordoned. A
+	// failure fails the node; the remaining preNode hooks are skipped and postNode hooks still run.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	PreNode []Hook `json:"preNode,omitempty"`
+
+	// PostNode hooks run after each node that reached its preNode hooks, whether it succeeded or
+	// failed. A failure is recorded and the next postNode hook still runs.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	PostNode []Hook `json:"postNode,omitempty"`
+}
+
+// Stage returns the hooks of stage; h may be nil.
+func (h *HooksSpec) Stage(stage HookStage) []Hook {
+	if h == nil {
+		return nil
+	}
+	switch stage {
+	case HookPre:
+		return h.Pre
+	case HookPost:
+		return h.Post
+	case HookPreNode:
+		return h.PreNode
+	case HookPostNode:
+		return h.PostNode
+	}
+	return nil
 }
 
 // Hook is a container run as a Kubernetes Job in an allowed hook namespace, as a non-root user
@@ -397,7 +445,8 @@ type Hook struct {
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 
-	// Env sets environment variables of the hook container.
+	// Env sets environment variables of the hook container. Names starting with KANGAL_ are
+	// reserved for the variables the operator injects and fail preflight.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
@@ -415,6 +464,11 @@ type Hook struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	BackoffLimit *int32 `json:"backoffLimit,omitempty"`
+
+	// OnFailure is Fail (default), the failure counts as described for the hook's stage, or
+	// Ignore, the hook is recorded as Ignored and the rollout continues as if it succeeded.
+	// +optional
+	OnFailure HookOnFailure `json:"onFailure,omitempty"`
 }
 
 // DefaultVolumeDetachTimeout is how long a drained node may wait for its volumes to detach when unset.
@@ -656,7 +710,8 @@ type GroupSpec struct {
 	VolumeDetach *VolumeDetachSpec `json:"volumeDetach,omitempty"`
 
 	// Hooks run around this group: pre hooks once before its first node is scheduled, post hooks
-	// once it finished. A failing pre hook stops the group and counts once towards failurePolicy.
+	// once it finished, preNode and postNode hooks around each of its nodes, inside the plan's. A
+	// failing pre hook stops the group and counts once towards failurePolicy.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
 }
@@ -974,13 +1029,15 @@ type HealthCheckStatus struct {
 }
 
 // HookPhase is the state of a hook Job.
-// +kubebuilder:validation:Enum=Running;Succeeded;Failed
+// +kubebuilder:validation:Enum=Running;Succeeded;Failed;Ignored
 type HookPhase string
 
 const (
 	HookRunning   HookPhase = "Running"
 	HookSucceeded HookPhase = "Succeeded"
 	HookFailed    HookPhase = "Failed"
+	// HookIgnored is a failed hook whose onFailure is Ignore.
+	HookIgnored HookPhase = "Ignored"
 )
 
 // HookStatus is the state of one hook.
@@ -1085,6 +1142,7 @@ const (
 	LabelPatchPlan = "kangalpatch.ozalp.dk/patchplan"
 	LabelGroup     = "kangalpatch.ozalp.dk/group"
 	LabelNode      = "kangalpatch.ozalp.dk/node"
+	LabelHookStage = "kangalpatch.ozalp.dk/hook-stage"
 )
 
 // SlackApprovalEnabled reports whether new releases need approval in Slack.

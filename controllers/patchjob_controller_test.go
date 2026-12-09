@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -128,7 +129,7 @@ func newJobHarness(t *testing.T, talosVersion string, extra ...client.Object) *j
 
 	ft := &fakeTalos{version: talosVersion}
 	return &jobHarness{t: t, r: &PatchJobReconciler{
-		Client: c, Scheme: s, Namespace: "ns",
+		Client: c, APIReader: c, Scheme: s, Namespace: "ns", HookNamespaces: []string{testNamespace},
 		NewTalosClient: func(*talos.Config) (talosAPI, error) { return ft, nil },
 	}, talos: ft}
 }
@@ -528,4 +529,185 @@ func TestPatchJobPostRebootHealthRunsHealthChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
+}
+
+// update reads obj, applies mutate and writes it back.
+func update[T client.Object](h *jobHarness, obj T, name string, mutate func(T)) {
+	h.t.Helper()
+	ctx := context.Background()
+	if err := h.r.Get(ctx, types.NamespacedName{Name: name}, obj); err != nil {
+		h.t.Fatal(err)
+	}
+	mutate(obj)
+	if err := h.r.Update(ctx, obj); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// nodeHooks sets the plan's node hooks, and those of the workers group the job belongs to.
+func (h *jobHarness) nodeHooks(plan, workers *patchv1alpha1.HooksSpec) {
+	h.t.Helper()
+	update(h, &patchv1alpha1.PatchPlan{}, "plan", func(p *patchv1alpha1.PatchPlan) {
+		p.Spec.Hooks = plan
+		p.Spec.Groups = map[string]patchv1alpha1.GroupSpec{"workers": {Hooks: workers}}
+	})
+	update(h, &patchv1alpha1.PatchJob{}, "job", func(j *patchv1alpha1.PatchJob) { j.Spec.Group = "workers" })
+}
+
+func (h *jobHarness) hookJob(scope string, stage patchv1alpha1.HookStage, name string) *batchv1.Job {
+	h.t.Helper()
+	var job batchv1.Job
+	key := types.NamespacedName{Namespace: testNamespace, Name: hookJobName("plan", "n1", scope, string(stage), name, string(h.job().UID))}
+	if err := h.r.Get(context.Background(), key, &job); err != nil {
+		h.t.Fatalf("hook %s: %v", hookLabel(scope, stage, name), err)
+	}
+	return &job
+}
+
+func (h *jobHarness) finishHook(scope string, stage patchv1alpha1.HookStage, name string, outcome batchv1.JobConditionType) {
+	h.t.Helper()
+	job := h.hookJob(scope, stage, name)
+	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: outcome, Status: corev1.ConditionTrue, Reason: "Test"})
+	if err := h.r.Status().Update(context.Background(), job); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func hookEnvOf(job *batchv1.Job) map[string]string {
+	env := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	return env
+}
+
+func hookNames(statuses []patchv1alpha1.HookStatus) []string {
+	var names []string
+	for _, st := range statuses {
+		names = append(names, st.Name+"="+string(st.Phase))
+	}
+	return names
+}
+
+func TestNodeHooksRunAroundTheNodeInOrder(t *testing.T) {
+	h := newJobHarness(t, "v1.10.0")
+	h.nodeHooks(
+		&patchv1alpha1.HooksSpec{PreNode: []patchv1alpha1.Hook{{Name: "mute", Image: "tool"}}, PostNode: []patchv1alpha1.Hook{{Name: "unmute", Image: "tool"}}},
+		&patchv1alpha1.HooksSpec{PreNode: []patchv1alpha1.Hook{{Name: "lb-out", Image: "tool"}}, PostNode: []patchv1alpha1.Hook{{Name: "lb-in", Image: "tool"}}},
+	)
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseHealthGate)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+	env := hookEnvOf(h.hookJob("", patchv1alpha1.HookPreNode, "mute"))
+	for k, v := range map[string]string{
+		"KANGAL_PLAN": "plan", "KANGAL_STAGE": "preNode", "KANGAL_GROUP": "workers", "KANGAL_NODE_NAME": "n1",
+		"KANGAL_NODE_IP": "10.0.0.1", "KANGAL_NODE_TALOS_VERSION": "v1.10.0", "KANGAL_TARGET_TALOS_VERSION": "",
+	} {
+		if env[k] != v {
+			t.Errorf("%s = %q, want %q", k, env[k], v)
+		}
+	}
+
+	// A reconcile while the hook runs, as after a restart, starts nothing new.
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+	h.finishHook("", patchv1alpha1.HookPreNode, "mute", batchv1.JobComplete)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+	if h.node().Spec.Unschedulable {
+		t.Fatal("node cordoned before its preNode hooks finished")
+	}
+	h.finishHook("workers", patchv1alpha1.HookPreNode, "lb-out", batchv1.JobComplete)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseDraining)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseUpgrading)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseRebooting)
+	h.talos.version = "v1.11.0"
+	h.rebooted("boot-2")
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostRebootHealth)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+	h.finishHook("workers", patchv1alpha1.HookPostNode, "lb-in", batchv1.JobComplete)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+	env = hookEnvOf(h.hookJob("", patchv1alpha1.HookPostNode, "unmute"))
+	if env["KANGAL_NODE_RESULT"] != "Completed" || env["KANGAL_NODE_TALOS_VERSION"] != "v1.11.0" {
+		t.Errorf("postNode env = %v, want the result and the new version", env)
+	}
+	h.finishHook("", patchv1alpha1.HookPostNode, "unmute", batchv1.JobComplete)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
+
+	want := []string{"mute=Succeeded", "lb-out=Succeeded", "lb-in=Succeeded", "unmute=Succeeded"}
+	if got := hookNames(h.job().Status.Hooks); !slices.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+}
+
+func TestPreNodeHookFailure(t *testing.T) {
+	for _, onFailure := range []patchv1alpha1.HookOnFailure{patchv1alpha1.HookOnFailureFail, patchv1alpha1.HookOnFailureIgnore} {
+		t.Run(string(onFailure), func(t *testing.T) {
+			h := newJobHarness(t, "v1.10.0")
+			h.nodeHooks(&patchv1alpha1.HooksSpec{
+				PreNode:  []patchv1alpha1.Hook{{Name: "mute", Image: "tool", OnFailure: onFailure}, {Name: "second", Image: "tool"}},
+				PostNode: []patchv1alpha1.Hook{{Name: "unmute", Image: "tool"}},
+			}, nil)
+			h.step()
+			h.step()
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+			h.finishHook("", patchv1alpha1.HookPreNode, "mute", batchv1.JobFailed)
+
+			if onFailure == patchv1alpha1.HookOnFailureIgnore {
+				h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+				h.finishHook("", patchv1alpha1.HookPreNode, "second", batchv1.JobComplete)
+				h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePending)
+				if got := hookNames(h.job().Status.Hooks); !slices.Equal(got, []string{"mute=Ignored", "second=Succeeded"}) {
+					t.Fatalf("hooks = %v", got)
+				}
+				return
+			}
+
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+			if got := hookEnvOf(h.hookJob("", patchv1alpha1.HookPostNode, "unmute"))["KANGAL_NODE_RESULT"]; got != "Failed" {
+				t.Fatalf("KANGAL_NODE_RESULT = %q, want Failed", got)
+			}
+			h.finishHook("", patchv1alpha1.HookPostNode, "unmute", batchv1.JobComplete)
+			h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseFailed)
+			if j := h.job(); !strings.Contains(j.Status.Message, "preNode hook mute failed") || h.node().Spec.Unschedulable {
+				t.Fatalf("message = %q, cordoned = %v; want the hook named and the node never cordoned", j.Status.Message, h.node().Spec.Unschedulable)
+			}
+			if got := hookNames(h.job().Status.Hooks); !slices.Equal(got, []string{"mute=Failed", "unmute=Succeeded"}) {
+				t.Fatalf("hooks = %v, want the second preNode hook skipped", got)
+			}
+		})
+	}
+}
+
+func TestPostNodeHookFailureKeepsKubernetesUpgradeCompleted(t *testing.T) {
+	h := newJobHarness(t, "v1.11.0")
+	update(h, &patchv1alpha1.PatchJob{}, "job", func(j *patchv1alpha1.PatchJob) {
+		j.Spec.Target = patchv1alpha1.TargetSpec{KubernetesVersion: "v1.34.0"}
+	})
+	h.nodeHooks(&patchv1alpha1.HooksSpec{
+		PreNode:  []patchv1alpha1.Hook{{Name: "mute", Image: "tool"}},
+		PostNode: []patchv1alpha1.Hook{{Name: "unmute", Image: "tool"}},
+	}, nil)
+
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePreNodeHooks)
+	h.step()
+	h.finishHook("", patchv1alpha1.HookPreNode, "mute", batchv1.JobComplete)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseUpgradingKubernetes)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseValidatingKubernetes)
+	n := h.node()
+	n.Status.NodeInfo.KubeletVersion = "v1.34.0"
+	if err := h.r.Status().Update(context.Background(), n); err != nil {
+		t.Fatal(err)
+	}
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhasePostNodeHooks)
+	h.step()
+	h.finishHook("", patchv1alpha1.HookPostNode, "unmute", batchv1.JobFailed)
+	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseCompleted)
+	if msg := h.job().Status.Message; msg != "kubernetes upgrade completed successfully; postNode hook unmute failed" {
+		t.Fatalf("message = %q", msg)
+	}
 }
