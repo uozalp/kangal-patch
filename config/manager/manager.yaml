@@ -32,7 +32,7 @@ spec:
               topologyKey: kubernetes.io/hostname
       containers:
       - name: manager
-        image: ghcr.io/uozalp/kangal-patch:0.3.0
+        image: ghcr.io/uozalp/kangal-patch:0.4.0
         imagePullPolicy: IfNotPresent
         command:
         - /manager

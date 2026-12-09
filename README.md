@@ -125,7 +125,7 @@ when the drained node still has volumes attached, and [Hooks](#hooks) for `PreNo
 
 ```bash
 helm install kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch \
-  --version 0.3.0 \
+  --version 0.4.0 \
   --namespace kangal-patch \
   --create-namespace
 ```
