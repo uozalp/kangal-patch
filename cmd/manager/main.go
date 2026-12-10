@@ -96,8 +96,9 @@ func main() {
 		Scheme: scheme,
 		// Leases are only used in the operator namespace and must not be cached cluster-wide (node heartbeats).
 		Cache: cache.Options{ByObject: cacheByObject},
-		// Secrets, the kube-proxy DaemonSet and per-node Pod lists (server-side spec.nodeName selector) bypass the cache so it holds no cluster-wide Pods/Secrets.
-		Client:                        client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &appsv1.DaemonSet{}, &corev1.Pod{}}}},
+		// Secrets, the kube-proxy DaemonSet, per-node Pod lists (server-side spec.nodeName selector) and PersistentVolumes
+		// (RBAC grants only get) bypass the cache so it holds no cluster-wide Pods/Secrets and never waits on a PV informer.
+		Client:                        client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.Secret{}, &appsv1.DaemonSet{}, &corev1.Pod{}, &corev1.PersistentVolume{}}}},
 		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
 		HealthProbeBindAddress:        probeAddr,
 		LeaderElection:                enableLeaderElection,
