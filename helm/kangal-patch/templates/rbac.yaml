@@ -88,6 +88,20 @@ rules:
   - update
   - patch
 - apiGroups:
+  - karpenter.sh
+  resources:
+  - nodepools
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - karpenter.k8s.aws
+  resources:
+  - ec2nodeclasses
+  verbs:
+  - get
+  - list
+- apiGroups:
   - storage.k8s.io
   resources:
   - volumeattachments
@@ -180,6 +194,18 @@ rules:
   verbs:
   - create
   - patch
+{{- if .Values.imagePublisher.aws.enabled }}
+# Image publish Jobs
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

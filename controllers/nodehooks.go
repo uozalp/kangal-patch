@@ -117,7 +117,7 @@ func (r *PatchJobReconciler) runPreNodeHooks(ctx context.Context, patchJob *patc
 	// Only the Talos path comes through the health gate, whose start time is kept until here to tell.
 	patchJob.Status.Phase = patchv1alpha1.PatchJobPhaseUpgradingKubernetes
 	if patchJob.Status.HealthGateStartTime != nil {
-		patchJob.Status.Phase = patchv1alpha1.PatchJobPhasePending
+		patchJob.Status.Phase = nextAfterHealthGate(patchPlan, patchJob)
 		patchJob.Status.HealthGateStartTime = nil
 	}
 	return ctrl.Result{RequeueAfter: requeueImmediate}, r.patchStatus(ctx, original, patchJob)

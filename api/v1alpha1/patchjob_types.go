@@ -29,7 +29,7 @@ type PatchJobSpec struct {
 // PatchJobStatus defines the observed state of PatchJob
 type PatchJobStatus struct {
 	// Phase represents the current phase of the patch operation
-	// +kubebuilder:validation:Enum=Pending;HealthGate;PreNodeHooks;Draining;WaitingForVolumeDetach;Upgrading;Rebooting;PostRebootHealth;UpgradingKubernetes;ValidatingKubernetes;PostNodeHooks;Completed;Failed
+	// +kubebuilder:validation:Enum=Pending;HealthGate;PreNodeHooks;Releasing;WaitingForReplacement;Draining;WaitingForVolumeDetach;Upgrading;Rebooting;PostRebootHealth;UpgradingKubernetes;ValidatingKubernetes;PostNodeHooks;Completed;Failed
 	Phase PatchJobPhase `json:"phase,omitempty"`
 
 	// Message contains human-readable message about current state
@@ -98,6 +98,15 @@ type PatchJobStatus struct {
 	// +optional
 	NodeHooksStartTime *metav1.Time `json:"nodeHooksStartTime,omitempty"`
 
+	// NodeUID is the UID of the Node when the job started; a provisioner node with another UID was replaced.
+	// +optional
+	NodeUID string `json:"nodeUID,omitempty"`
+
+	// ReleaseTime is when a provisioner node was released for replacement; the group's
+	// replaceTimeout counts from here
+	// +optional
+	ReleaseTime *metav1.Time `json:"releaseTime,omitempty"`
+
 	// NodeResult is the outcome of the node, recorded while its postNode hooks run.
 	// +kubebuilder:validation:Enum=Completed;Failed
 	// +optional
@@ -108,19 +117,21 @@ type PatchJobStatus struct {
 type PatchJobPhase string
 
 const (
-	PatchJobPhasePending              PatchJobPhase = "Pending"
-	PatchJobPhaseHealthGate           PatchJobPhase = "HealthGate"
-	PatchJobPhasePreNodeHooks         PatchJobPhase = "PreNodeHooks"
-	PatchJobPhaseDraining             PatchJobPhase = "Draining"
-	PatchJobPhaseWaitingForVolumes    PatchJobPhase = "WaitingForVolumeDetach"
-	PatchJobPhaseUpgrading            PatchJobPhase = "Upgrading"
-	PatchJobPhaseRebooting            PatchJobPhase = "Rebooting"
-	PatchJobPhasePostRebootHealth     PatchJobPhase = "PostRebootHealth"
-	PatchJobPhaseUpgradingKubernetes  PatchJobPhase = "UpgradingKubernetes"
-	PatchJobPhaseValidatingKubernetes PatchJobPhase = "ValidatingKubernetes"
-	PatchJobPhasePostNodeHooks        PatchJobPhase = "PostNodeHooks"
-	PatchJobPhaseCompleted            PatchJobPhase = "Completed"
-	PatchJobPhaseFailed               PatchJobPhase = "Failed"
+	PatchJobPhasePending               PatchJobPhase = "Pending"
+	PatchJobPhaseHealthGate            PatchJobPhase = "HealthGate"
+	PatchJobPhasePreNodeHooks          PatchJobPhase = "PreNodeHooks"
+	PatchJobPhaseReleasing             PatchJobPhase = "Releasing"
+	PatchJobPhaseWaitingForReplacement PatchJobPhase = "WaitingForReplacement"
+	PatchJobPhaseDraining              PatchJobPhase = "Draining"
+	PatchJobPhaseWaitingForVolumes     PatchJobPhase = "WaitingForVolumeDetach"
+	PatchJobPhaseUpgrading             PatchJobPhase = "Upgrading"
+	PatchJobPhaseRebooting             PatchJobPhase = "Rebooting"
+	PatchJobPhasePostRebootHealth      PatchJobPhase = "PostRebootHealth"
+	PatchJobPhaseUpgradingKubernetes   PatchJobPhase = "UpgradingKubernetes"
+	PatchJobPhaseValidatingKubernetes  PatchJobPhase = "ValidatingKubernetes"
+	PatchJobPhasePostNodeHooks         PatchJobPhase = "PostNodeHooks"
+	PatchJobPhaseCompleted             PatchJobPhase = "Completed"
+	PatchJobPhaseFailed                PatchJobPhase = "Failed"
 )
 
 // IsTerminal returns true if the phase is terminal (Completed or Failed)

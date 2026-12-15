@@ -75,6 +75,9 @@ spec:
       volumeDetach:              # overrides spec.volumeDetach field by field for this group
         timeout: 10m
         onTimeout: Fail
+      provisioner:               # replace this group's nodes instead of patching them in place
+        karpenter:               # Karpenter nodes on AWS, see karpenter-upgrade.yaml
+          replaceTimeout: 45m    # from releasing a node until it is gone (default 45m)
       hooks:                     # run around this group only (same fields as spec.hooks)
         pre:                     # once, right before the group's first node; failure stops the group
           - name: snapshot

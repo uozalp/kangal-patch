@@ -87,6 +87,25 @@ rbac:
 hooks:
   namespaces: []
 
+# Publishes the target Talos image as an AMI for PatchPlan groups with provisioner.karpenter (see the
+# README). The publish Job runs in the release namespace under its own ServiceAccount, which needs an
+# AWS role (IRSA or EKS Pod Identity) with the S3, EC2 and vmimport permissions listed in the README.
+imagePublisher:
+  aws:
+    enabled: false
+    region: eu-west-1
+    # Written as the kangalpatch.ozalp.dk/cluster tag on every AMI; select it in the EC2NodeClass
+    clusterName: ""
+    # Staging bucket for the raw disk image
+    bucket: ""
+    # Annotations of the publisher ServiceAccount, e.g. eks.amazonaws.com/role-arn
+    serviceAccountAnnotations: {}
+    # Secret in the release namespace with AWS credentials instead of a ServiceAccount role, keys
+    # access_key, secret_key and optionally session_token (e.g. from the Vault AWS secrets engine)
+    credentialsSecret: ""
+    # activeDeadlineSeconds of the publish Job
+    timeout: 1h
+
 # Slack approval of auto-update releases (see the README). Disabled unless channelID is set.
 slack:
   # Secret with the keys bot-token (xoxb-) and app-token (xapp-)

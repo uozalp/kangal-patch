@@ -78,6 +78,9 @@ func (r *PatchPlanReconciler) gateOnPrePull(ctx context.Context, patchPlan *patc
 	var todo []*corev1.Node
 	total := 0
 	for i := range groups {
+		if patchPlan.ProvisionerFor(groups[i].Name) != "" {
+			continue // replaced, not upgraded
+		}
 		for j := range groups[i].Nodes {
 			node := &groups[i].Nodes[j]
 			if _, scheduled := jobsByNode[node.Name]; scheduled {

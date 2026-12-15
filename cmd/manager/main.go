@@ -30,6 +30,7 @@ import (
 
 	kangalpatchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 	"github.com/uozalp/kangal-patch/controllers"
+	"github.com/uozalp/kangal-patch/internal/provisioner"
 	"github.com/uozalp/kangal-patch/internal/release"
 	"github.com/uozalp/kangal-patch/internal/slack"
 	// +kubebuilder:scaffold:imports
@@ -53,6 +54,7 @@ func main() {
 	var slackChannelID, slackApprovers string
 	var slackRequired int
 	var hookNamespaces string
+	var publisher controllers.ImagePublisher
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -61,6 +63,13 @@ func main() {
 	flag.StringVar(&slackApprovers, "slack-approvers", "", "Comma-separated Slack user IDs allowed to approve or reject releases.")
 	flag.IntVar(&slackRequired, "slack-required-approvals", 1, "Number of approvals a release needs.")
 	flag.StringVar(&hookNamespaces, "hook-namespaces", "", "Comma-separated namespaces hook Jobs may run in; a hook names one of them with its namespace field, which may only be omitted when there is exactly one. Empty means hooks are rejected.")
+	flag.StringVar(&publisher.Image, "image-publisher-image", "", "Operator image the image publish Job runs; empty disables provisioner (Karpenter) groups.")
+	flag.StringVar(&publisher.ServiceAccount, "image-publisher-service-account", "", "ServiceAccount of the image publish Job, in the operator namespace, with the AWS role.")
+	flag.StringVar(&publisher.CredentialsSecret, "image-publisher-credentials-secret", "", "Secret in the operator namespace with AWS credentials for the image publish Job (keys access_key, secret_key, session_token); empty uses the ServiceAccount (IRSA, Pod Identity).")
+	flag.StringVar(&publisher.Region, "image-publisher-region", "", "AWS region images are published in.")
+	flag.StringVar(&publisher.ClusterName, "image-publisher-cluster-name", "", "Cluster name written as the kangalpatch.ozalp.dk/cluster tag on every published image.")
+	flag.StringVar(&publisher.Bucket, "image-publisher-bucket", "", "S3 bucket the raw disk image is staged in.")
+	flag.DurationVar(&publisher.Timeout, "image-publisher-timeout", time.Hour, "How long the image publish Job may run.")
 	opts := zap.Options{
 		Development: false,
 	}
@@ -84,11 +93,16 @@ func main() {
 	cacheByObject := map[client.Object]cache.ByObject{
 		&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{operatorNamespace: {}}},
 	}
-	if len(hookNamespaceList) > 0 {
-		jobNamespaces := map[string]cache.Config{}
-		for _, ns := range hookNamespaceList {
-			jobNamespaces[ns] = cache.Config{}
-		}
+	jobNamespaces := map[string]cache.Config{}
+	for _, ns := range hookNamespaceList {
+		jobNamespaces[ns] = cache.Config{}
+	}
+	var imagePublisher *controllers.ImagePublisher
+	if publisher.Image != "" {
+		imagePublisher = &publisher
+		jobNamespaces[operatorNamespace] = cache.Config{} // image publish Jobs
+	}
+	if len(jobNamespaces) > 0 {
 		cacheByObject[&batchv1.Job{}] = cache.ByObject{Namespaces: jobNamespaces}
 	}
 
@@ -116,6 +130,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	// NodePools and EC2NodeClasses are read uncached as unstructured, so Karpenter need not be installed.
+	provisioners := map[string]provisioner.Provisioner{
+		kangalpatchv1alpha1.ProvisionerKarpenter: &provisioner.Karpenter{Client: mgr.GetClient()},
+	}
+
 	slackCfg := slack.Config{
 		BotToken:  os.Getenv("SLACK_BOT_TOKEN"),
 		AppToken:  os.Getenv("SLACK_APP_TOKEN"),
@@ -132,6 +151,8 @@ func main() {
 		Releases:       &release.Fetcher{HTTPClient: &http.Client{Timeout: 30 * time.Second}},
 		APIReader:      mgr.GetAPIReader(),
 		Recorder:       mgr.GetEventRecorder("kangal-patch"),
+		Provisioners:   provisioners,
+		ImagePublisher: imagePublisher,
 	}
 	if slackCfg.Set() {
 		if err := slackCfg.Validate(); err != nil {
@@ -160,6 +181,7 @@ func main() {
 		HookNamespaces: hookNamespaceList,
 		APIReader:      mgr.GetAPIReader(),
 		Recorder:       mgr.GetEventRecorder("kangal-patch"),
+		Provisioners:   provisioners,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "PatchJob")
 		os.Exit(1)

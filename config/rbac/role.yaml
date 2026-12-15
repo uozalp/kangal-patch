@@ -68,6 +68,20 @@ rules:
   - patch
   - update
 - apiGroups:
+  - karpenter.k8s.aws
+  resources:
+  - ec2nodeclasses
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - karpenter.sh
+  resources:
+  - nodepools
+  verbs:
+  - get
+  - list
+- apiGroups:
   - storage.k8s.io
   resources:
   - volumeattachments
@@ -109,6 +123,15 @@ rules:
   - secrets
   verbs:
   - get
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - get
+  - list
+  - watch
 - apiGroups:
   - coordination.k8s.io
   resources:

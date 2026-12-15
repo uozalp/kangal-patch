@@ -63,8 +63,8 @@ func (r *PatchJobReconciler) waitForHealthGate(ctx context.Context, patchJob *pa
 		recordEvent(r.Recorder, patchJob, corev1.EventTypeNormal, "HealthGatePassed", "node %s: cluster healthy", patchJob.Spec.NodeName)
 		switch {
 		case !postReboot:
-			enterNodeHooks(patchPlan, patchJob, patchv1alpha1.PatchJobPhasePending)
-			patchJob.Status.Message = "health gate passed, ready to drain"
+			enterNodeHooks(patchPlan, patchJob, nextAfterHealthGate(patchPlan, patchJob))
+			patchJob.Status.Message = "health gate passed"
 			// PreNodeHooks keeps the start time to know it continues on the Talos path.
 			if patchJob.Status.Phase != patchv1alpha1.PatchJobPhasePreNodeHooks {
 				patchJob.Status.HealthGateStartTime = nil
