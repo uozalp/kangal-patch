@@ -150,6 +150,9 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 .node[data-s="Draining"] { background: rgba(233,181,122,.16); border-color: #E9B57A; }
 .node[data-s="Upgrading"] { background: rgba(91,147,255,.2); border-color: #5B93FF; }
 .node[data-s="Rebooting"] { background: rgba(167,139,250,.2); border-color: #A78BFA; }
+.node[data-s="Held"] { border-style: dashed; border-color: #8E9DC4; }
+.node[data-s="Releasing"] { background: rgba(34,211,238,.16); border-color: #22D3EE; }
+.node[data-s="Replacing"] { background: rgba(244,114,182,.18); border-color: #F472B6; }
 .node[data-s="Completed"] { background: rgba(47,182,124,.17); border-color: #2FB67C; }
 .node[data-s="Failed"] { background: rgba(229,72,77,.22); border-color: #F0686C; }
 .node:not([data-s="Pending"]) i { color: #DCE6FF; }
@@ -334,11 +337,11 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 <section class="section section-alt" id="rollout">
   <div class="wrap">
     <h2>Watch a rollout</h2>
-    <p class="intro">A simulated auto-update: a new Talos release waits for approval in Slack, then its PatchPlan rolls out, control plane first, and reports every node in the thread. Pause the plan, or make the next node fail to see the <code>Halt</code> failure policy stop it.</p>
+    <p class="intro">A simulated auto-update: a new Talos release waits for approval in Slack, then its PatchPlan rolls out, control plane first, and reports every node in the thread. Control plane and workers are upgraded in place. The Karpenter nodes are held while the new AMI is published, then released two at a time for Karpenter to replace. Pause the plan, or make the next node fail to see the <code>Halt</code> failure policy stop it.</p>
 
     <div class="sim" id="sim">
       <pre class="sim-status" id="sim-status" aria-hidden="true"></pre>
-      <p class="sr-only" id="sim-sr">Simulation of an auto-update to Talos v1.12.1. A Slack message announces the release with Approve release and Reject release buttons. Once two approvers have approved, a PatchPlan upgrades three control plane nodes and six worker nodes, and a reply in the Slack thread lists each node with its group, phase and time. Use the buttons below to run, pause, restart, or make the next node fail.</p>
+      <p class="sr-only" id="sim-sr">Simulation of an auto-update to Talos v1.12.1. A Slack message announces the release with Approve release and Reject release buttons. Once two approvers have approved, a PatchPlan upgrades three control plane nodes and six worker nodes in place. It then holds four Karpenter nodes, publishes the Talos AMI and releases the nodes two at a time for Karpenter to replace. A reply in the Slack thread lists each node with its group, phase and time. Use the buttons below to run, pause, restart, or make the next node fail.</p>
       <div class="sim-grid">
         <div>
           <div id="sim-nodes" aria-hidden="true"></div>
@@ -360,7 +363,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
             <div>
               <div class="who">KangalPatch<span>APP</span></div>
               <div class="ttl">Talos v1.12.1 is available</div>
-              <p><b>Plan:</b> homelab<br><b>Cluster name:</b> homelab<br><b>Environment:</b> Home<br><b>Current version:</b> v1.12.0</p>
+              <p><b>Plan:</b> prod<br><b>Cluster name:</b> prod<br><b>Environment:</b> Production<br><b>Current version:</b> v1.12.0</p>
               <p class="lnk">View the full release notes on GitHub</p>
               <div id="sim-approval"></div>
             </div>
@@ -378,10 +381,14 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
         <li><span style="border-color:#E9B57A;background:rgba(233,181,122,.3)"></span>Draining</li>
         <li><span style="border-color:#5B93FF;background:rgba(91,147,255,.35)"></span>Upgrading</li>
         <li><span style="border-color:#A78BFA;background:rgba(167,139,250,.35)"></span>Rebooting</li>
+        <li><span style="border-color:#8E9DC4;border-style:dashed"></span>Held</li>
+        <li><span style="border-color:#22D3EE;background:rgba(34,211,238,.3)"></span>Releasing</li>
+        <li><span style="border-color:#F472B6;background:rgba(244,114,182,.35)"></span>Replacing</li>
         <li><span style="border-color:#2FB67C;background:rgba(47,182,124,.35)"></span>Completed</li>
         <li><span style="border-color:#F0686C;background:rgba(229,72,77,.4)"></span>Failed</li>
       </ul>
     </div>
+    <p class="footnote">Replacing Karpenter nodes needs release 0.5.0 or later of the operator and chart, and runs on AWS. The setup is in the <a href="https://github.com/uozalp/kangal-patch#karpenter-nodes">Karpenter guide</a>.</p>
   </div>
 </section>
 
@@ -917,16 +924,28 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
   /* ---------- Rollout simulator ---------- */
   var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   // Share of a node's time at which each phase ends.
-  var END = { Draining: 0.3, Upgrading: 0.7, Rebooting: 1 };
-  var NEXT = { Draining: "Upgrading", Upgrading: "Rebooting", Rebooting: "Completed" };
-  // secs: how long each node took in a real rollout.
+  var END = { Draining: 0.3, Upgrading: 0.7, Rebooting: 1, Releasing: 0.1, WaitingForReplacement: 1 };
+  var NEXT = { Draining: "Upgrading", Upgrading: "Rebooting", Rebooting: "Completed", Releasing: "WaitingForReplacement", WaitingForReplacement: "Completed" };
+  // secs: how long each node took in a real rollout. The Karpenter times are illustrative.
   var GROUPS = [
     { name: "controlPlane", conc: 1, nodes: ["cp-1", "cp-2", "cp-3"], secs: [142, 140, 142] },
-    { name: "workers", conc: 2, nodes: ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"], secs: [80, 79, 80, 124, 79, 110] }
+    { name: "workers", conc: 2, nodes: ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"], secs: [80, 79, 80, 124, 79, 110] },
+    { name: "karpenter", conc: 2, replaced: true, nodes: ["karp-1", "karp-2", "karp-3", "karp-4"], secs: [131, 148, 126, 139] }
   ];
   var TARGET = "v1.12.1", TICK_MS = 600, STEP = 10; // simulated seconds per tick
-  var PLAN = "homelab-" + TARGET, APPROVERS = ["alice", "bob"], FAIL_MSG = "booted the old version";
+  var TEMPLATE = "prod", PLAN = TEMPLATE + "-" + TARGET, APPROVERS = ["alice", "bob"];
   var HALT_MSG = "failure policy Halt: 1 failed node(s), maxFailures 1";
+  var AMI = "ami-0d3f9a61c2b7e4f58", REPLACE_TIMEOUT = 300;
+  // What the plan does before it releases the first Karpenter node, one step per tick.
+  // skip: extra simulated seconds the step takes, as publishing an AMI takes minutes.
+  var ACTIVATION = [
+    { msg: "karpenter nodes held with karpenter.sh/do-not-disrupt", hold: true },
+    { msg: "publishing the amd64 image of Talos " + TARGET },
+    { msg: "importing the disk image as an EBS snapshot", skip: 200 },
+    { msg: "published the amd64 image " + AMI, skip: 440 },
+    { msg: "waiting for karpenter to list " + AMI },
+    { msg: "image activated, held nodes can be released", cls: "good" }
+  ];
 
   var elStatus = document.getElementById("sim-status");
   var elNodes = document.getElementById("sim-nodes");
@@ -945,7 +964,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
       var wrap = document.createElement("div");
       wrap.className = "sim-group";
       var h = document.createElement("h3");
-      h.innerHTML = g.name + "<span>concurrency " + g.conc + "</span>";
+      h.innerHTML = g.name + "<span>concurrency " + g.conc + (g.replaced ? ", replaced by Karpenter" : "") + "</span>";
       var list = document.createElement("div");
       list.className = "nodes";
       g.nodes.forEach(function (name, i) {
@@ -963,7 +982,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
   }
 
   function fresh() {
-    S = { phase: "Watching", now: 0, ap: 0, approvals: [], t0: 0, end: 0, pf: 0, lastRound: -99, paused: false, failNext: false, failures: 0, started: false, log: [] };
+    S = { phase: "Watching", now: 0, ap: 0, approvals: [], t0: 0, end: 0, pf: 0, act: 0, lastRound: -99, paused: false, failNext: false, failures: 0, started: false, log: [] };
     build(); render();
   }
 
@@ -995,18 +1014,20 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
     var label = { Completed: "Completed", Failed: "Failed", Paused: "Paused" }[shown] || "In progress";
     var summary = count("Completed") + "/" + nodes.length + " nodes patched" +
       (failed.length ? ", " + failed.length + " failed" : "") + (S.end ? " in " + dur(S.end - S.t0) : "");
-    var table = pad("NODE", 10) + pad("GROUP", 14) + pad("PHASE", 11) + "TIME\n" + nodes.map(function (n) {
-      return pad(n.name, 10) + pad(n.group.name, 14) + pad(n.state, 11) + (n.took ? dur(n.took) : "");
+    // The operator sizes the columns to their content, so the long phase only widens the table while it shows.
+    var pw = nodes.some(function (n) { return n.state === "WaitingForReplacement"; }) ? 23 : 11;
+    var table = pad("NODE", 10) + pad("GROUP", 14) + pad("PHASE", pw) + "TIME\n" + nodes.map(function (n) {
+      return pad(n.name, 10) + pad(n.group.name, 14) + pad(n.state, pw) + (n.took ? dur(n.took) : "");
     }).join("\n");
     elThread.innerHTML =
       "<div class='reply'><div class='who'>KangalPatch<span>APP</span></div>" +
       "<div class='ttl'>Rollout of Talos " + TARGET + "</div>" +
       "<p><b>" + label + ":</b> " + summary + (failed.length ? "<br>" + HALT_MSG : "") + "</p>" +
       "<pre>" + table + "</pre>" +
-      failed.map(function (n) { return "<p><b>" + n.name + "</b>: " + FAIL_MSG + "</p>"; }).join("") + "</div>" +
+      failed.map(function (n) { return "<p><b>" + n.name + "</b>: " + n.err + "</p>"; }).join("") + "</div>" +
       failed.map(function (n) {
         return "<div class='reply'><div class='who'>KangalPatch<span>APP</span></div>" +
-          "<p><b>Node failed:</b> " + n.name + ": " + FAIL_MSG + "<br><b>Halted, manual action needed</b> on plan " + PLAN + ".<br>" + HALT_MSG + "</p></div>";
+          "<p><b>Node failed:</b> " + n.name + ": " + n.err + "<br><b>Halted, manual action needed</b> on plan " + PLAN + ".<br>" + HALT_MSG + "</p></div>";
       }).join("");
   }
 
@@ -1015,7 +1036,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
     var run = running();
     // The child plan does not exist until the release is approved; the trailing line keeps the height.
     elStatus.innerHTML = S.phase === "Watching"
-      ? "<span class='hd'>$ kubectl get patchplan homelab -o jsonpath='{.status.message}'</span>\nTalos " + TARGET + " awaits approval in Slack\n "
+      ? "<span class='hd'>$ kubectl get patchplan " + TEMPLATE + " -o jsonpath='{.status.message}'</span>\nTalos " + TARGET + " awaits approval in Slack\n "
       : "<span class='hd'>$ kubectl get patchplan " + PLAN + "</span>\n" +
       "<span class='hd'>" + pad("NAME", 17) + pad("PHASE", 14) + pad("TOTAL", 8) + pad("RUNNING", 10) + pad("COMPLETED", 12) + "FAILED</span>\n" +
       pad(PLAN, 17) + "<span class='ph' data-p='" + shown + "'>" + pad(shown, 14) + "</span>" +
@@ -1023,8 +1044,10 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
     renderSlack(shown);
     nodes.forEach(function (n) {
       var d = tiles[n.name];
-      d.setAttribute("data-s", n.state);
-      d.querySelector("i").textContent = n.state;
+      // A hold is an annotation on the Node, not a PatchJob phase, and the full phase name does not fit a tile.
+      var label = n.state === "WaitingForReplacement" ? "Replacing" : (n.held && n.state === "Pending" ? "Held" : n.state);
+      d.setAttribute("data-s", label);
+      d.querySelector("i").textContent = label;
     });
     elLog.innerHTML = S.log.map(function (e) {
       return "<div class='" + e.cls + "'><span class='t'>+" + dur(e.t) + "</span>" + e.msg + "</div>";
@@ -1067,20 +1090,25 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
       if (!END[n.state]) return;
       var at = Math.round(n.start + n.secs * END[n.state]);
       if (S.now < at) return;
-      if (n.state === "Upgrading" && n.willFail) {
+      if (n.willFail && (n.state === "Upgrading" || n.state === "WaitingForReplacement")) {
+        // A node Karpenter did not replace in time is held again before its job fails.
+        n.held = n.group.replaced;
+        n.err = n.held ? "not replaced after " + dur(REPLACE_TIMEOUT) + ", held again" : "booted the old version";
         n.state = "Failed"; S.failures++; n.took = at - n.start;
-        log(n.name + " failed: " + FAIL_MSG, "bad", at);
+        log(n.name + " failed: " + n.err, "bad", at);
         return;
       }
       n.state = NEXT[n.state];
       if (n.state === "Upgrading") log(n.name + " upgrading Talos to " + TARGET, "", at);
       else if (n.state === "Rebooting") log(n.name + " rebooting", "", at);
-      else if (n.state === "Completed") { n.took = at - n.start; log(n.name + " completed", "good", at); }
+      else if (n.state === "WaitingForReplacement") log(n.name + " drifted, waiting for Karpenter to replace it", "", at);
+      else if (n.state === "Completed") { n.took = at - n.start; log(n.name + (n.group.replaced ? " completed: replaced by Karpenter" : " completed"), "good", at); }
     });
 
     if (S.phase === "InProgress" && S.failures >= 1) {
       S.phase = "Failed"; S.end = S.now;
       log("plan Failed: failure threshold reached (Halt)", "bad");
+      if (nodes.some(function (n) { return n.held; })) log("holds are kept: held nodes stay on the old image");
     }
 
     if (S.phase === "InProgress" && !S.paused) {
@@ -1088,13 +1116,27 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
         var g = GROUPS[gi];
         var members = nodes.filter(function (n) { return n.group === g; });
         if (members.every(function (n) { return n.state === "Completed"; })) continue;
+        if (g.replaced && S.act < ACTIVATION.length) {
+          var a = ACTIVATION[S.act++];
+          S.now += a.skip || 0;
+          if (a.hold) members.forEach(function (n) { n.held = true; });
+          log(a.msg, a.cls);
+          break;
+        }
         var pending = members.filter(function (n) { return n.state === "Pending"; });
         var free = g.conc - members.filter(function (n) { return END[n.state]; }).length;
         if (pending.length && free > 0 && S.now - S.lastRound >= 2 * STEP) {
           pending.slice(0, free).forEach(function (n) {
-            n.state = "Draining"; n.start = S.now;
+            n.start = S.now;
             if (S.failNext) { n.willFail = true; S.failNext = false; }
-            log(n.name + " draining, respecting PodDisruptionBudgets");
+            if (g.replaced) {
+              n.state = "Releasing"; n.held = false;
+              if (n.willFail) n.secs = REPLACE_TIMEOUT;
+              log(n.name + " released: hold removed, Karpenter may replace it");
+            } else {
+              n.state = "Draining";
+              log(n.name + " draining, respecting PodDisruptionBudgets");
+            }
           });
           S.lastRound = S.now;
         }
