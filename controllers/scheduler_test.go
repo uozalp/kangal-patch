@@ -530,8 +530,8 @@ func TestHookJobTTLClampsVeryLongRetention(t *testing.T) {
 
 func TestDropLateNodesLeavesOutNodesCreatedAfterPreflight(t *testing.T) {
 	cutoff := time.Now().Add(-time.Hour)
-	node := func(name string, created time.Time) corev1.Node {
-		n := testNode(name)
+	node := func(name string, created time.Time, labels ...string) corev1.Node {
+		n := testNode(name, labels...)
 		n.CreationTimestamp = metav1.NewTime(created)
 		return n
 	}
@@ -540,21 +540,45 @@ func TestDropLateNodesLeavesOutNodesCreatedAfterPreflight(t *testing.T) {
 		node("old-retry", cutoff.Add(-time.Hour)), // its failed job was deleted to retry it
 		node("reinstalled", cutoff.Add(time.Minute)),
 		node("new", cutoff.Add(time.Minute)),
+		node("k-before", cutoff.Add(time.Minute), "pool", "k"),
+		node("k-after", cutoff.Add(2*time.Hour), "pool", "k"),
 	}
 	jobs := jobsByNode(jobFor("old-done", "workers", patchv1alpha1.PatchJobPhaseCompleted), jobFor("reinstalled", "workers", patchv1alpha1.PatchJobPhaseCompleted))
+	spec := patchv1alpha1.PatchPlanSpec{
+		Groups: map[string]patchv1alpha1.GroupSpec{"k": {
+			Selector:    &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "k"}},
+			Provisioner: &patchv1alpha1.ProvisionerSpec{Karpenter: &patchv1alpha1.KarpenterSpec{}},
+		}},
+		Strategy: patchv1alpha1.StrategySpec{Order: []string{"k", "workers"}},
+	}
+	plan := testPlan(spec)
+	names := func() []string {
+		t.Helper()
+		rollout, err := scheduling.Resolve(nodes, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dropLateNodes(plan, rollout, jobs)
+		var names []string
+		for _, n := range rollout.Nodes() {
+			names = append(names, n.Name)
+		}
+		slices.Sort(names)
+		return names
+	}
 
-	plan := testPlan(patchv1alpha1.PatchPlanSpec{})
-	if got := dropLateNodes(plan, slices.Clone(nodes), jobs); len(got) != 4 {
-		t.Fatalf("got %d nodes, want all before preflight passed", len(got))
+	if got := names(); len(got) != 6 {
+		t.Fatalf("got %v, want all before preflight passed", got)
 	}
 
 	plan.Status.NodeCutoffTime = &metav1.Time{Time: cutoff}
-	var names []string
-	for _, n := range dropLateNodes(plan, slices.Clone(nodes), jobs) {
-		names = append(names, n.Name)
+	if got := names(); !slices.Equal(got, []string{"k-after", "k-before", "old-done", "old-retry", "reinstalled"}) {
+		t.Fatalf("nodes = %v, want the new worker left out and every karpenter node kept until activation", got)
 	}
-	if !slices.Equal(names, []string{"old-done", "old-retry", "reinstalled"}) {
-		t.Fatalf("nodes = %v, want the new node left out", names)
+
+	plan.Status.Image = &patchv1alpha1.ImageStatus{ActivatedTime: &metav1.Time{Time: cutoff.Add(time.Hour)}}
+	if got := names(); !slices.Equal(got, []string{"k-before", "old-done", "old-retry", "reinstalled"}) {
+		t.Fatalf("nodes = %v, want karpenter nodes created after activation left out", got)
 	}
 }
 

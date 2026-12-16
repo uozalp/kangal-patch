@@ -1,0 +1,52 @@
+# One-off publish of the AMI for the Talos version the Karpenter nodes run today, so the EC2NodeClass
+# can switch to the kangalpatch.ozalp.dk/* tag selector without a gap: with the selector switched
+# and no matching AMI, Karpenter cannot launch nodes. Later releases are published by the operator.
+# This Job is the same one the operator creates for a PatchPlan. Fill in the values and apply it:
+#   kubectl apply -f karpenter-publish-first-image.yaml
+#   kubectl -n kangal-patch logs -f job/publish-first-image
+# The AMI ID is in the termination message:
+#   kubectl -n kangal-patch get pod -l job-name=publish-first-image \
+#     -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'
+# Delete the Job afterwards. Expect 15 to 30 minutes: the log shows the upload progress every 30
+# seconds, then the snapshot import, then the AMI registration.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: publish-first-image
+  namespace: kangal-patch          # the operator namespace
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # serviceAccountName: kangal-patch-image-publisher   # with IRSA or Pod Identity
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: publish
+        image: ghcr.io/uozalp/kangal-patch:0.4.0   # the operator image, it contains /imagepublisher
+        command: ["/imagepublisher"]
+        env:
+        - {name: TALOS_VERSION, value: v1.14.6}    # the version the nodes run now
+        - {name: SCHEMATIC_ID, value: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba}
+        - {name: ARCH, value: amd64}               # one Job per architecture
+        - {name: CLUSTER_NAME, value: my-cluster}  # imagePublisher.aws.clusterName
+        - {name: BUCKET, value: my-talos-images}   # imagePublisher.aws.bucket
+        - {name: AWS_REGION, value: eu-west-1}
+        # Without IRSA or Pod Identity: credentials from a Secret (image-publisher-aws-secret-example.yaml)
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom: {secretKeyRef: {name: kangal-image-publisher-aws, key: access_key}}
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: kangal-image-publisher-aws, key: secret_key}}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]

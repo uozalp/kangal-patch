@@ -3,7 +3,6 @@ package controllers
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +29,7 @@ import (
 	"github.com/uozalp/kangal-patch/internal/maintenance"
 	"github.com/uozalp/kangal-patch/internal/nodeutil"
 	"github.com/uozalp/kangal-patch/internal/patchutil"
+	"github.com/uozalp/kangal-patch/internal/provisioner"
 	"github.com/uozalp/kangal-patch/internal/scheduling"
 	"github.com/uozalp/kangal-patch/internal/slack"
 )
@@ -55,6 +55,10 @@ type PatchPlanReconciler struct {
 	Recorder events.EventRecorder
 	// PullImage overrides the Talos installer image pre-pull; tests inject a fake.
 	PullImage imagePuller
+	// Provisioners replace the nodes of groups with a provisioner block, by key.
+	Provisioners map[string]provisioner.Provisioner
+	// ImagePublisher publishes the image of provisioner groups; nil disables them.
+	ImagePublisher *ImagePublisher
 
 	prePulls prePullTracker
 	// createMu serializes the "node and control plane not busy" checks with creating the job.
@@ -166,10 +170,11 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 		jobsByNode[jobs[i].Spec.NodeName] = &jobs[i]
 	}
 
-	rollout, err := scheduling.Resolve(dropLateNodes(patchPlan, nodes, jobsByNode), patchPlan.Spec)
+	rollout, err := scheduling.Resolve(nodes, patchPlan.Spec)
 	if err != nil {
 		return r.failInvalidStrategy(ctx, patchPlan, err)
 	}
+	dropLateNodes(patchPlan, rollout, jobsByNode)
 
 	// Leases are the source of truth for concurrency: release finished jobs, heal missing ones
 	activeLeases, err := r.syncLeases(ctx, patchPlan, rollout, jobs)
@@ -259,7 +264,15 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 		return ctrl.Result{}, err
 	}
 	if allProcessed {
+		if err := r.releaseHolds(ctx, patchPlan, rollout); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.finishRollout(ctx, patchPlan, rollout, jobsByNode)
+	}
+
+	// Not window-gated: every provisioner node is held first, so publishing replaces nothing
+	if wait, err := r.activateImage(ctx, patchPlan, rollout, jobsByNode); err != nil || wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, err
 	}
 
 	// Check maintenance window
@@ -304,9 +317,9 @@ func (r *PatchPlanReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&patchv1alpha1.PatchPlan{}, handler.EnqueueRequestsFromMapFunc(parentPlanRequest)). // child plans wake their auto-update template
 		Owns(&patchv1alpha1.PatchJob{}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: maxConcurrentReconciles})
-	// Without hook namespaces there are no hook Jobs, and the operator has no rights to watch them.
-	if len(r.HookNamespaces) > 0 {
-		b = b.Owns(&batchv1.Job{}) // hook Jobs
+	// Without hook namespaces or the image publisher there are no Jobs, and the operator has no rights to watch them.
+	if len(r.HookNamespaces) > 0 || r.ImagePublisher != nil {
+		b = b.Owns(&batchv1.Job{}) // hook and image publish Jobs
 	}
 	return b.Complete(r)
 }
@@ -524,19 +537,6 @@ func (r *PatchPlanReconciler) listPatchJobs(ctx context.Context, planName string
 		return nil, err
 	}
 	return patchJobList.Items, nil
-}
-
-// dropLateNodes leaves out nodes created after preflight passed, unless they already have a job of
-// this plan: such nodes skipped preflight and hooks that already ran, so a plan never adopts them.
-func dropLateNodes(patchPlan *patchv1alpha1.PatchPlan, nodes []corev1.Node, jobsByNode map[string]*patchv1alpha1.PatchJob) []corev1.Node {
-	cutoff := patchPlan.Status.NodeCutoffTime
-	if cutoff == nil {
-		return nodes
-	}
-	return slices.DeleteFunc(nodes, func(n corev1.Node) bool {
-		_, hasJob := jobsByNode[n.Name]
-		return !hasJob && n.CreationTimestamp.After(cutoff.Time)
-	})
 }
 
 // summarize counts each unique node of the rollout once by the outcome of its PatchJob and fills

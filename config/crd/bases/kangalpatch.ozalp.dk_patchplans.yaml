@@ -1387,6 +1387,24 @@ spec:
                           - name
                           x-kubernetes-list-type: map
                       type: object
+                    provisioner:
+                      description: |-
+                        Provisioner marks the group as managed by a provisioner: its nodes are replaced with nodes
+                        booting the target image instead of being upgraded in place. Unset fields default to
+                        spec.provisioner.
+                      properties:
+                        karpenter:
+                          description: |-
+                            Karpenter replaces the nodes through Karpenter drift: Kangal publishes a new image, holds every
+                            node with karpenter.sh/do-not-disrupt and releases them one by one.
+                          properties:
+                            replaceTimeout:
+                              description: ReplaceTimeout is how long a released node
+                                may take to disappear. Default 45m.
+                              pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
+                              type: string
+                          type: object
+                      type: object
                     selector:
                       description: |-
                         Selector filters the nodes picked by spec.nodeSelector. Required for custom groups and
@@ -2857,6 +2875,23 @@ spec:
                     pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
                     type: string
                 type: object
+              provisioner:
+                description: |-
+                  Provisioner holds plan-wide defaults for groups whose nodes are replaced by a provisioner
+                  instead of being patched in place. It marks no group by itself.
+                properties:
+                  karpenter:
+                    description: |-
+                      Karpenter replaces the nodes through Karpenter drift: Kangal publishes a new image, holds every
+                      node with karpenter.sh/do-not-disrupt and releases them one by one.
+                    properties:
+                      replaceTimeout:
+                        description: ReplaceTimeout is how long a released node may
+                          take to disappear. Default 45m.
+                        pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
+                        type: string
+                    type: object
+                type: object
               rebootTimeout:
                 default: 10m
                 description: RebootTimeout is the maximum time to wait for node to
@@ -3537,6 +3572,44 @@ spec:
                   - startTime
                   type: object
                 type: array
+              image:
+                description: Image is the image published for provisioner groups.
+                properties:
+                  activatedTime:
+                    description: |-
+                      ActivatedTime is when every involved node class listed all images; provisioner nodes created
+                      later boot the target image and are left out of the rollout.
+                    format: date-time
+                    type: string
+                  images:
+                    description: Images holds one image per node architecture.
+                    items:
+                      description: PublishedImage is the image published for one architecture.
+                      properties:
+                        architecture:
+                          type: string
+                        imageID:
+                          description: ImageID is set once the publish Job succeeded.
+                          type: string
+                        job:
+                          description: Job is the name of the publish Job in the operator
+                            namespace.
+                          type: string
+                        message:
+                          type: string
+                      required:
+                      - architecture
+                      - job
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - architecture
+                    x-kubernetes-list-type: map
+                  schematicID:
+                    description: SchematicID is target.schematicID, or the schematic
+                      every provisioner node reported in preflight.
+                    type: string
+                type: object
               kubeProxyUpgraded:
                 description: |-
                   KubeProxyUpgraded indicates whether the cluster-wide kube-proxy DaemonSet image has been
@@ -3556,7 +3629,8 @@ spec:
               nodeCutoffTime:
                 description: |-
                   NodeCutoffTime is the creation time of the newest node preflight checked, set when preflight
-                  first passes and never changed afterwards. Nodes created later are left out of the rollout.
+                  first passes and never changed afterwards. Nodes created later are left out of the rollout,
+                  except in provisioner groups, where image.activatedTime is the cutoff instead.
                 format: date-time
                 type: string
               pendingNodes:

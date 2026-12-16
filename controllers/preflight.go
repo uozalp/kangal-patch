@@ -66,6 +66,8 @@ type preflightFailure struct {
 type preflightResult struct {
 	failures []preflightFailure
 	passed   []string
+	// schematicID is the schematic the image of provisioner groups is built from.
+	schematicID string
 }
 
 func (p *preflightResult) fail(reason, format string, args ...any) {
@@ -143,6 +145,10 @@ func (r *PatchPlanReconciler) ensurePreflight(ctx context.Context, patchPlan *pa
 		if passed && s.NodeCutoffTime == nil {
 			s.NodeCutoffTime = newestCreation(rollout.Nodes())
 		}
+		// Once an image is being published its schematic is fixed
+		if passed && res.schematicID != "" && (s.Image == nil || len(s.Image.Images) == 0) {
+			s.Image = &patchv1alpha1.ImageStatus{SchematicID: res.schematicID}
+		}
 	})
 }
 
@@ -202,6 +208,7 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	r.checkKubernetesAPI(ctx, res)
 
 	probes := r.checkTalosNodes(ctx, patchPlan, targetNodes, res)
+	res.schematicID = r.checkProvisioners(ctx, patchPlan, rollout, probes, res)
 
 	checkNoDowngrade(patchPlan.Spec.Target, probes, res)
 	checkVersionJumps(patchPlan.Spec.Target, probes, res)

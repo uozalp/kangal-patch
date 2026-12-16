@@ -335,6 +335,67 @@ type PatchPlanSpec struct {
 	// its nodes.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
+
+	// Provisioner holds plan-wide defaults for groups whose nodes are replaced by a provisioner
+	// instead of being patched in place. It marks no group by itself.
+	// +optional
+	Provisioner *ProvisionerSpec `json:"provisioner,omitempty"`
+}
+
+// ProvisionerKarpenter is the key of the Karpenter provisioner.
+const ProvisionerKarpenter = "karpenter"
+
+// DefaultReplaceTimeout is how long a released node may take to be replaced when unset.
+const DefaultReplaceTimeout = 45 * time.Minute
+
+// ProvisionerSpec selects the provisioner that replaces a group's nodes. Exactly one key must be set.
+type ProvisionerSpec struct {
+	// Karpenter replaces the nodes through Karpenter drift: Kangal publishes a new image, holds every
+	// node with karpenter.sh/do-not-disrupt and releases them one by one.
+	// +optional
+	Karpenter *KarpenterSpec `json:"karpenter,omitempty"`
+}
+
+// KarpenterSpec configures nodes replaced by Karpenter.
+type KarpenterSpec struct {
+	// ReplaceTimeout is how long a released node may take to disappear. Default 45m.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	ReplaceTimeout *metav1.Duration `json:"replaceTimeout,omitempty"`
+}
+
+// Key returns the key of the single provisioner set, "" when none is.
+func (p *ProvisionerSpec) Key() string {
+	if p != nil && p.Karpenter != nil {
+		return ProvisionerKarpenter
+	}
+	return ""
+}
+
+// ProvisionerFor returns the provisioner key of a group, "" for a group patched in place.
+func (p *PatchPlan) ProvisionerFor(group string) string {
+	return p.Spec.Groups[group].Provisioner.Key()
+}
+
+// ReplaceTimeoutFor resolves the replace timeout of a group: group value, then plan value, then default.
+func (p *PatchPlan) ReplaceTimeoutFor(group string) time.Duration {
+	timeout := DefaultReplaceTimeout
+	for _, s := range []*ProvisionerSpec{p.Spec.Provisioner, p.Spec.Groups[group].Provisioner} {
+		if s != nil && s.Karpenter != nil && s.Karpenter.ReplaceTimeout != nil {
+			timeout = s.Karpenter.ReplaceTimeout.Duration
+		}
+	}
+	return timeout
+}
+
+// HoldOwner is the owner written on the nodes this plan holds: the auto-update template for child
+// plans, so a later plan for the same template takes over the holds, else the plan itself.
+func (p *PatchPlan) HoldOwner() string {
+	if parent := p.Labels[LabelParentPlan]; parent != "" {
+		return parent
+	}
+	return p.Name
 }
 
 // DefaultHookTimeout is how long a hook Job may run when its timeout is unset.
@@ -714,6 +775,12 @@ type GroupSpec struct {
 	// failing pre hook stops the group and counts once towards failurePolicy.
 	// +optional
 	Hooks *HooksSpec `json:"hooks,omitempty"`
+
+	// Provisioner marks the group as managed by a provisioner: its nodes are replaced with nodes
+	// booting the target image instead of being upgraded in place. Unset fields default to
+	// spec.provisioner.
+	// +optional
+	Provisioner *ProvisionerSpec `json:"provisioner,omitempty"`
 }
 
 // StrategySpec defines how groups are rolled out.
@@ -972,9 +1039,14 @@ type PatchPlanStatus struct {
 	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 
 	// NodeCutoffTime is the creation time of the newest node preflight checked, set when preflight
-	// first passes and never changed afterwards. Nodes created later are left out of the rollout.
+	// first passes and never changed afterwards. Nodes created later are left out of the rollout,
+	// except in provisioner groups, where image.activatedTime is the cutoff instead.
 	// +optional
 	NodeCutoffTime *metav1.Time `json:"nodeCutoffTime,omitempty"`
+
+	// Image is the image published for provisioner groups.
+	// +optional
+	Image *ImageStatus `json:"image,omitempty"`
 
 	// Conditions represent the latest available observations of the PatchPlan's state
 	// +optional
@@ -1006,6 +1078,39 @@ type GroupStatus struct {
 
 	// Failed is the number of nodes whose PatchJob failed.
 	Failed int `json:"failed"`
+}
+
+// ImageStatus is the image published for the provisioner groups of a plan.
+type ImageStatus struct {
+	// SchematicID is target.schematicID, or the schematic every provisioner node reported in preflight.
+	// +optional
+	SchematicID string `json:"schematicID,omitempty"`
+
+	// ActivatedTime is when every involved node class listed all images; provisioner nodes created
+	// later boot the target image and are left out of the rollout.
+	// +optional
+	ActivatedTime *metav1.Time `json:"activatedTime,omitempty"`
+
+	// Images holds one image per node architecture.
+	// +listType=map
+	// +listMapKey=architecture
+	// +optional
+	Images []PublishedImage `json:"images,omitempty"`
+}
+
+// PublishedImage is the image published for one architecture.
+type PublishedImage struct {
+	Architecture string `json:"architecture"`
+
+	// ImageID is set once the publish Job succeeded.
+	// +optional
+	ImageID string `json:"imageID,omitempty"`
+
+	// Job is the name of the publish Job in the operator namespace.
+	Job string `json:"job"`
+
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // HealthCheckStatus is the latest result of one health check.
@@ -1143,6 +1248,17 @@ const (
 	LabelGroup     = "kangalpatch.ozalp.dk/group"
 	LabelNode      = "kangalpatch.ozalp.dk/node"
 	LabelHookStage = "kangalpatch.ozalp.dk/hook-stage"
+)
+
+// LabelHeldBy is set on a Node held by Kangal and names the owner of the hold (PatchPlan.HoldOwner).
+const LabelHeldBy = "kangalpatch.ozalp.dk/held-by"
+
+// Tags on published images and snapshots.
+const (
+	TagTalosVersion = "kangalpatch.ozalp.dk/talos-version"
+	TagSchematic    = "kangalpatch.ozalp.dk/schematic"
+	TagArch         = "kangalpatch.ozalp.dk/arch"
+	TagCluster      = "kangalpatch.ozalp.dk/cluster"
 )
 
 // SlackApprovalEnabled reports whether new releases need approval in Slack.

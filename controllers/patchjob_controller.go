@@ -24,6 +24,7 @@ import (
 	"github.com/uozalp/kangal-patch/internal/drain"
 	"github.com/uozalp/kangal-patch/internal/nodeutil"
 	"github.com/uozalp/kangal-patch/internal/patchutil"
+	"github.com/uozalp/kangal-patch/internal/provisioner"
 	"github.com/uozalp/kangal-patch/internal/talos"
 )
 
@@ -57,6 +58,9 @@ type PatchJobReconciler struct {
 
 	// APIReader reads uncached; it confirms that a hook Job missing from the cache is gone.
 	APIReader client.Reader
+
+	// Provisioners replace the nodes of groups with a provisioner block, by key.
+	Provisioners map[string]provisioner.Provisioner
 
 	// transientSince holds the time of the first unbroken run of transient errors per PatchJob.
 	// In-memory only: a controller restart simply restarts the retry window.
@@ -115,6 +119,10 @@ func (r *PatchJobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 func (r *PatchJobReconciler) reconcilePhase(ctx context.Context, patchJob *patchv1alpha1.PatchJob) (ctrl.Result, error) {
+	if done, res, err := r.replacedEarly(ctx, patchJob); done {
+		return res, err
+	}
+
 	switch patchJob.Status.Phase {
 	case "":
 		return r.initJob(ctx, patchJob)
@@ -127,6 +135,12 @@ func (r *PatchJobReconciler) reconcilePhase(ctx context.Context, patchJob *patch
 
 	case patchv1alpha1.PatchJobPhasePostNodeHooks:
 		return r.runPostNodeHooks(ctx, patchJob)
+
+	case patchv1alpha1.PatchJobPhaseReleasing:
+		return r.releaseNode(ctx, patchJob)
+
+	case patchv1alpha1.PatchJobPhaseWaitingForReplacement:
+		return r.waitForReplacement(ctx, patchJob)
 
 	case patchv1alpha1.PatchJobPhasePending:
 		return r.startDrain(ctx, patchJob)
@@ -209,6 +223,7 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 		}
 		patchJob.Status.CurrentTalosVersion = currentTalosVersion
 		patchJob.Status.CurrentKubernetesVersion = currentKubernetesVersion
+		patchJob.Status.NodeUID = string(node.UID)
 
 		if talosNeedsUpgrade && !patchJob.Spec.Target.AllowTalosDowngrade && isDowngrade(currentTalosVersion, targetTalosVersion) {
 			return r.failJob(ctx, original, patchJob, "refusing to downgrade Talos",

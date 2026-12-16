@@ -1,0 +1,17 @@
+# EC2NodeClass for Karpenter nodes that Kangal replaces (see "Karpenter nodes" in the README).
+# Kangal never edits it: it publishes an AMI with the two tags below and Karpenter launches the
+# newest AMI that matches, so a new Talos release needs no change here.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: talos
+spec:
+  amiFamily: Custom                # the user data is the Talos worker machine config
+  amiSelectorTerms:
+    - tags:
+        # The Image Factory schematic of the nodes (target.schematicID of the PatchPlan).
+        # 376567988ad3... is the default schematic: plain Talos without extensions.
+        kangalpatch.ozalp.dk/schematic: "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"
+        # imagePublisher.aws.clusterName; keeps clusters of one account apart
+        kangalpatch.ozalp.dk/cluster: "my-cluster"
+  # role, subnetSelectorTerms, securityGroupSelectorTerms, blockDeviceMappings and userData as usual

@@ -42,6 +42,19 @@ spec:
         {{- if .Values.hooks.namespaces }}
         - --hook-namespaces={{ join "," .Values.hooks.namespaces }}
         {{- end }}
+        {{- with .Values.imagePublisher.aws }}
+        {{- if .enabled }}
+        - --image-publisher-image={{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}
+        - --image-publisher-service-account={{ include "kangalpatch.fullname" $ }}-image-publisher
+        - --image-publisher-region={{ .region }}
+        - --image-publisher-cluster-name={{ .clusterName }}
+        - --image-publisher-bucket={{ .bucket }}
+        - --image-publisher-timeout={{ .timeout }}
+        {{- with .credentialsSecret }}
+        - --image-publisher-credentials-secret={{ . }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.slack.channelID }}
         - --slack-channel-id={{ .Values.slack.channelID }}
         - --slack-approvers={{ join "," .Values.slack.approvers }}

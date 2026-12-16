@@ -299,12 +299,18 @@ spec:
                 - Completed
                 - Failed
                 type: string
+              nodeUID:
+                description: NodeUID is the UID of the Node when the job started;
+                  a provisioner node with another UID was replaced.
+                type: string
               phase:
                 description: Phase represents the current phase of the patch operation
                 enum:
                 - Pending
                 - HealthGate
                 - PreNodeHooks
+                - Releasing
+                - WaitingForReplacement
                 - Draining
                 - WaitingForVolumeDetach
                 - Upgrading
@@ -324,6 +330,12 @@ spec:
               rebootStartTime:
                 description: RebootStartTime is when the Talos upgrade was started;
                   the plan's rebootTimeout counts from here
+                format: date-time
+                type: string
+              releaseTime:
+                description: |-
+                  ReleaseTime is when a provisioner node was released for replacement; the group's
+                  replaceTimeout counts from here
                 format: date-time
                 type: string
               startTime:
