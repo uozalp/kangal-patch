@@ -10,7 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
 	github.com/cosi-project/runtime v1.17.1
 	github.com/google/cel-go v0.31.0
-	github.com/siderolabs/talos/pkg/machinery v1.14.7
+	github.com/siderolabs/talos/pkg/machinery v1.14.8
 	github.com/slack-go/slack v0.36.0
 	github.com/ulikunitz/xz v0.5.18
 	google.golang.org/grpc v1.85.0
