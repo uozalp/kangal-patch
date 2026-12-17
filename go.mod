@@ -3,13 +3,13 @@ module github.com/uozalp/kangal-patch
 go 1.26.5
 
 require (
+	cel.dev/cel-go v0.33.5
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/config v1.33.30
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.6
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.354.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
 	github.com/cosi-project/runtime v1.17.1
-	github.com/google/cel-go v0.31.0
 	github.com/siderolabs/talos/pkg/machinery v1.14.8
 	github.com/slack-go/slack v0.36.0
 	github.com/ulikunitz/xz v0.5.18
@@ -74,6 +74,7 @@ require (
 	github.com/go-openapi/swag/stringutils v0.29.2 // indirect
 	github.com/go-openapi/swag/typeutils v0.29.2 // indirect
 	github.com/go-openapi/swag/yamlutils v0.29.2 // indirect
+	github.com/google/cel-go v0.31.0 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/go-containerregistry v0.21.7 // indirect

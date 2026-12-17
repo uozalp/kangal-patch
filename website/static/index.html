@@ -301,7 +301,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
       <a href="#features">Features</a>
       <a href="#how-it-works">How it works</a>
       <a class="keep" href="#quick-start">Quick start</a>
-      <a href="#docs">Docs</a>
+      <a class="keep" href="/docs/">Docs</a>
       <a class="gh" href="https://github.com/uozalp/kangal-patch">GitHub</a>
     </nav>
   </div>
@@ -388,7 +388,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
         <li><span style="border-color:#F0686C;background:rgba(229,72,77,.4)"></span>Failed</li>
       </ul>
     </div>
-    <p class="footnote">Replacing Karpenter nodes needs release 0.5.0 or later of the operator and chart, and runs on AWS. The setup is in the <a href="https://github.com/uozalp/kangal-patch#karpenter-nodes">Karpenter guide</a>.</p>
+    <p class="footnote">Replacing Karpenter nodes needs release 0.5.0 or later of the operator and chart, and runs on AWS. The setup is in the <a href="/docs/guides/karpenter">Karpenter guide</a>.</p>
   </div>
 </section>
 
@@ -535,7 +535,7 @@ kubectl get crd patchplans.kangalpatch.ozalp.dk patchjobs.kangalpatch.ozalp.dk</
       </li>
       <li>
         <h3>Provide Talos credentials</h3>
-        <p><strong>In-cluster:</strong> let Talos issue and renew the credentials. Allow the operator namespace on the control planes (<code>KubeTalosAPIAccessConfig</code> on Talos v1.14+, <code>machine.features.kubernetesTalosAPIAccess</code> before), then install the chart with <code>--set talos.serviceAccount.create=true</code>. Plans without <code>talosConfig.secretRef</code> use the generated <code>kangal-patch-talos</code> Secret. See the README for the machine config.</p>
+        <p><strong>In-cluster:</strong> let Talos issue and renew the credentials. Allow the operator namespace on the control planes (<code>KubeTalosAPIAccessConfig</code> on Talos v1.14+, <code>machine.features.kubernetesTalosAPIAccess</code> before), then install the chart with <code>--set talos.serviceAccount.create=true</code>. Plans without <code>talosConfig.secretRef</code> use the generated <code>kangal-patch-talos</code> Secret. See <a href="/docs/getting-started/credentials">Talos credentials</a> for the machine config.</p>
         <p><strong>Or by hand:</strong> the operator reads the Talos API credentials from a Secret in its own namespace. Values can be raw PEM or base64-encoded, as in a <code>talosconfig</code> file.</p>
         <div class="code has-copy">
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
@@ -744,7 +744,7 @@ helm upgrade kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch --reuse-values 
   --set 'slack.approvers={U0123456789,U0987654321}' \
   --set slack.requiredApprovals=2</code></pre>
         </div>
-        <p class="footnote">Slack approval needs release 0.3.0 or later of the operator and chart. The operator connects out to Slack with Socket Mode, so it needs no public endpoint. The full setup, including kubectl, is in the <a href="https://github.com/uozalp/kangal-patch#slack-approval">Slack approval guide</a>.</p>
+        <p class="footnote">Slack approval needs release 0.3.0 or later of the operator and chart. The operator connects out to Slack with Socket Mode, so it needs no public endpoint. The full setup, including kubectl, is in the <a href="/docs/guides/slack-approval">Slack approval guide</a>.</p>
       </div>
 
       <div role="tabpanel">
@@ -794,17 +794,17 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
 <section class="section" id="docs">
   <div class="wrap">
     <h2>Documentation</h2>
-    <p class="intro">The full reference lives in the repository README.</p>
+    <p class="intro">Guides and the full reference are in the <a href="/docs/">documentation</a>.</p>
     <div class="docs">
-      <a href="https://github.com/uozalp/kangal-patch#configuration-reference">
+      <a href="/docs/reference/patchplan">
         <strong>Configuration reference</strong>
         <span>Every PatchPlan, target and maintenance field, with types and defaults, plus the operator flags.</span>
       </a>
-      <a href="https://github.com/uozalp/kangal-patch#operations-guide">
+      <a href="/docs/guides">
         <strong>Operations guide</strong>
         <span>Maintenance windows, rollout groups, preflight checks, auto-update, Slack approval and Kubernetes version compatibility.</span>
       </a>
-      <a href="https://github.com/uozalp/kangal-patch#troubleshooting">
+      <a href="/docs/troubleshooting">
         <strong>Troubleshooting</strong>
         <span>Failed preflight, stuck reboots, halted plans and nothing being scheduled.</span>
       </a>
@@ -816,7 +816,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
         <strong>Helm chart values</strong>
         <span>Replicas, resources, leader election, RBAC and Slack settings.</span>
       </a>
-      <a href="https://github.com/uozalp/kangal-patch#contributing">
+      <a href="/docs/development#contributing">
         <strong>Contributing</strong>
         <span>Open an issue for larger changes, then send a pull request. Run <code>make test</code> and <code>make lint</code> first.</span>
       </a>

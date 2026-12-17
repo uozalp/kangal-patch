@@ -1,0 +1,56 @@
+/* Colours and fonts follow the landing page (static/index.html). */
+:root {
+  --ifm-color-primary: #1b66f5;
+  --ifm-color-primary-dark: #185bdc;
+  --ifm-color-primary-darker: #1656d0;
+  --ifm-color-primary-darkest: #1247ab;
+  --ifm-color-primary-light: #3175f6;
+  --ifm-color-primary-lighter: #3d7cf6;
+  --ifm-color-primary-lightest: #5f93f8;
+  --ifm-background-color: #f6f8fc;
+  --ifm-navbar-background-color: #ffffff;
+  --ifm-font-color-base: #0d1b3e;
+  --ifm-heading-color: #0d1b3e;
+  --ifm-font-family-base: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ifm-heading-font-family: 'Bricolage Grotesque', 'Segoe UI', system-ui, sans-serif;
+  --ifm-font-family-monospace: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ifm-code-font-size: 90%;
+  --ifm-toc-border-color: #dce3f0;
+  --ifm-table-border-color: #dce3f0;
+  --ifm-table-stripe-background: #f6f8fc;
+  --docusaurus-highlighted-code-line-bg: rgba(27, 102, 245, 0.1);
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #5b93ff;
+  --ifm-color-primary-dark: #5184e5;
+  --ifm-color-primary-darker: #4d7cd8;
+  --ifm-color-primary-darkest: #3f66b2;
+  --ifm-color-primary-light: #6b9dff;
+  --ifm-color-primary-lighter: #73a3ff;
+  --ifm-color-primary-lightest: #8cb3ff;
+  --ifm-background-color: #09112a;
+  --ifm-background-surface-color: #0f1b3a;
+  --ifm-navbar-background-color: #0f1b3a;
+  --ifm-font-color-base: #e8eefc;
+  --ifm-heading-color: #e8eefc;
+  --ifm-toc-border-color: #1e2d54;
+  --ifm-table-border-color: #1e2d54;
+  --ifm-table-stripe-background: #0f1b3a;
+  --docusaurus-highlighted-code-line-bg: rgba(91, 147, 255, 0.18);
+}
+
+.navbar__title {
+  font-family: var(--ifm-heading-font-family);
+  font-weight: 700;
+}
+
+/* Reference tables are wide: keep field names on one line and let the page scroll, not the cell. */
+.markdown table code {
+  white-space: nowrap;
+}
+
+/* The landing page is on the same site; hide the "external link" icon Docusaurus adds to full-page-load links. */
+.link-no-icon svg {
+  display: none;
+}

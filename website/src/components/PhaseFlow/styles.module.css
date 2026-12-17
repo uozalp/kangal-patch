@@ -1,0 +1,96 @@
+.root {
+  --c-health: #1b9e77;
+  --c-hooks: #8a5cf6;
+  --c-node: #1b66f5;
+  --c-upgrade: #e08a00;
+  --c-done: #2f9e44;
+  margin: 1.5rem 0;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--ifm-toc-border-color);
+  border-radius: 12px;
+  background: var(--ifm-background-surface-color);
+}
+
+[data-theme='dark'] .root {
+  --c-health: #3ccf9f;
+  --c-hooks: #a98bff;
+  --c-node: #5b93ff;
+  --c-upgrade: #ffb54a;
+  --c-done: #5fd97a;
+}
+
+.lane + .lane {
+  margin-top: 1.25rem;
+}
+
+.laneTitle {
+  font-family: var(--ifm-heading-font-family);
+  font-weight: 700;
+  margin-bottom: 0.6rem;
+}
+
+.hint {
+  font-family: var(--ifm-font-family-base);
+  font-weight: 400;
+  font-size: 0.85rem;
+  color: var(--ifm-color-emphasis-600);
+  margin-left: 0.35rem;
+}
+
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1.4rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.phase {
+  --c: var(--c-node);
+  position: relative;
+  display: inline-block;
+  padding: 0.2rem 0.7rem;
+  border: 1.5px solid var(--c);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c) 12%, transparent);
+  color: var(--ifm-font-color-base);
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* the connector between two phases */
+.flow .phase:not(:last-child)::after {
+  content: '→';
+  position: absolute;
+  right: -1.15rem;
+  top: 50%;
+  transform: translateY(-52%);
+  color: var(--ifm-color-emphasis-500);
+  font-family: var(--ifm-font-family-base);
+}
+
+.health { --c: var(--c-health); }
+.hooks { --c: var(--c-hooks); }
+.node { --c: var(--c-node); }
+.upgrade { --c: var(--c-upgrade); }
+.done { --c: var(--c-done); background: color-mix(in srgb, var(--c) 28%, transparent); font-weight: 600; }
+
+.optional {
+  border-style: dashed;
+  background: transparent;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--ifm-toc-border-color);
+  font-size: 0.85rem;
+  color: var(--ifm-color-emphasis-700);
+}

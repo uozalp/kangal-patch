@@ -4,8 +4,8 @@ package healthcheck
 import (
 	"fmt"
 
-	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/common/types"
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
 )
 
 // Variables bound for every expression: the whole object and its common top-level fields.
