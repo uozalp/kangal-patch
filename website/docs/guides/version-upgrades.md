@@ -46,6 +46,7 @@ check the Talos support matrix for the Talos version your nodes run:
 
 | Talos version | Supported Kubernetes versions |
 |---|---|
+| [1.15](https://docs.siderolabs.com/talos/v1.15/getting-started/support-matrix) | 1.38, 1.37, 1.36, 1.35, 1.34, 1.33 |
 | [1.14](https://docs.siderolabs.com/talos/v1.14/getting-started/support-matrix) | 1.37, 1.36, 1.35, 1.34, 1.33 |
 | [1.13](https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix) | 1.36, 1.35, 1.34, 1.33, 1.32, 1.31 |
 | [1.12](https://docs.siderolabs.com/talos/v1.12/getting-started/support-matrix) | 1.35, 1.34, 1.33, 1.32, 1.31, 1.30 |

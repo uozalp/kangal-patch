@@ -17,6 +17,8 @@ func TestValidateKubernetesVersion(t *testing.T) {
 		{name: "lower bound", talos: "v1.14.0", k8s: "v1.33.0"},
 		{name: "upper bound", talos: "v1.14.0", k8s: "v1.37.9"},
 		{name: "prerelease talos", talos: "v1.14.0-beta.0", k8s: "v1.35.0"},
+		{name: "1.15 upper bound", talos: "v1.15.0-beta.0", k8s: "v1.38.0"},
+		{name: "1.14 rejects 1.38", talos: "v1.14.1", k8s: "v1.38.0", wantErr: true},
 		{name: "too new", talos: "v1.13.2", k8s: "v1.37.0", wantErr: true},
 		{name: "too old", talos: "v1.14.0", k8s: "v1.32.4", wantErr: true},
 		{name: "unknown talos", talos: "v1.99.0", k8s: "v1.35.0", wantErr: true, unknown: true},

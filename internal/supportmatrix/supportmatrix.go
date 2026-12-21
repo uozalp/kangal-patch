@@ -25,6 +25,7 @@ var kubernetesSupport = map[minor]minorRange{
 	{1, 12}: {30, 35},
 	{1, 13}: {31, 36},
 	{1, 14}: {33, 37},
+	{1, 15}: {33, 38},
 }
 
 // ValidateKubernetesVersion checks that kubernetesVersion is supported by talosVersion. It returns
