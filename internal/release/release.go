@@ -154,7 +154,7 @@ func permitted(current, candidate Version, allow string) bool {
 	return candidate.Minor() == current.Minor()
 }
 
-// Version is a parsed Talos version such as v1.13.4 or v1.14.0-beta.0.
+// Version is a parsed Talos version such as v1.14.8 or v1.14.0-beta.0.
 type Version struct{ *utilversion.Version }
 
 // ParseVersion parses "vMAJOR.MINOR.PATCH[-pre]"; the leading "v" is optional.

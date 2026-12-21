@@ -15,8 +15,8 @@ type AutoUpdateSpec struct {
 	Enabled bool `json:"enabled"`
 
 	// Allow is the largest version change applied automatically, relative to the lowest Talos version
-	// running on the selected nodes. "patch" only moves within the current minor (1.13.2 -> 1.13.5);
-	// "minor" also allows stepping to the next minor (1.12.6 -> 1.13.x), never skipping one.
+	// running on the selected nodes. "patch" only moves within the current minor (1.14.x -> 1.14.y);
+	// "minor" also allows stepping to the next minor (1.13.x -> 1.14.x), never skipping one.
 	// +kubebuilder:validation:Enum=patch;minor
 	// +kubebuilder:default=patch
 	// +optional
@@ -178,7 +178,7 @@ type TargetSpec struct {
 	// +optional
 	AutoUpdate *AutoUpdateSpec `json:"autoUpdate,omitempty"`
 
-	// TalosVersion is the desired Talos OS version (e.g., v1.12.1). Omit to leave the Talos
+	// TalosVersion is the desired Talos OS version (e.g., v1.14.8). Omit to leave the Talos
 	// version untouched and only upgrade KubernetesVersion.
 	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`
 	// +optional

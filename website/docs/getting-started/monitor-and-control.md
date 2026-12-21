@@ -7,7 +7,7 @@ description: Follow a rollout and pause, resume or cancel it.
 ```console
 $ kubectl get patchplan -w
 NAME             PHASE       TALOSTARGET   K8STARGET   TOTAL   RUNNING   COMPLETED   FAILED   AGE
-simple-upgrade   Completed   v1.11.6                   6       0         6           0        79m
+simple-upgrade   Completed   v1.14.8                   6       0         6           0        79m
 
 $ kubectl get patchjob
 $ kubectl get patchplan simple-upgrade -o jsonpath='{.status}' | jq
@@ -19,7 +19,7 @@ $ kubectl get patchplan simple-upgrade -o jsonpath='{.status}' | jq
   "message": "all nodes processed",
   "phase": "Completed",
   "startTime": "2025-12-28T19:32:29Z",
-  "targetTalosVersion": "v1.11.6",
+  "targetTalosVersion": "v1.14.8",
   "totalNodes": 6
 }
 ```

@@ -16,7 +16,7 @@ spec:
   # create a new PatchPlan to roll out another version.
   # ---------------------------------------------------------------------------
   target:
-    talosVersion: v1.12.1        # omit to leave Talos untouched and only upgrade Kubernetes
+    talosVersion: v1.14.8        # omit to leave Talos untouched and only upgrade Kubernetes
     kubernetesVersion: v1.32.4   # omit to leave Kubernetes untouched; requires controlPlane before workers in strategy.order
     allowTalosDowngrade: false   # default false; allow a talosVersion older than a node runs (rollback). Kubernetes never downgrades
     source: factory              # default ghcr; factory (factory.talos.dev) or ghcr (ghcr.io/siderolabs/installer)
@@ -30,7 +30,7 @@ spec:
     # commented out here. To use it, remove those three fields and uncomment this block.
     # autoUpdate:
     #   enabled: true
-    #   allow: patch             # default patch; patch (1.13.2 -> 1.13.5) or minor (1.12.x -> 1.13.x, never skipping one)
+    #   allow: patch             # default patch; patch (1.14.x -> 1.14.y) or minor (1.13.x -> 1.14.x, never skipping one)
     #   checkInterval: 1h        # default 1h (minimum 1m); how often to look for a new release
     #   minReleaseAge: 72h       # default 0s; how old a release must be before it is used
     #   approval:

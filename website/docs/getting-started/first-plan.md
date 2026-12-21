@@ -9,7 +9,7 @@ metadata:
   name: simple-upgrade
 spec:
   target:
-    talosVersion: v1.11.6
+    talosVersion: v1.14.8
     source: factory
     installer: nocloud
 
@@ -75,7 +75,7 @@ lose the node's system extensions or kernel arguments.
 ```yaml
 spec:
   target:
-    talosVersion: v1.12.1
+    talosVersion: v1.14.8
     source: factory
     installer: nocloud
 ```
@@ -86,7 +86,7 @@ can intentionally change the extensions and customization of the Talos image.
 ```yaml
 spec:
   target:
-    talosVersion: v1.12.1
+    talosVersion: v1.14.8
     source: factory
     installer: aws
     schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba

@@ -4,7 +4,9 @@ metadata:
   name: node-hooks-datadog
 spec:
   target:
-    talosVersion: v1.11.6
+    talosVersion: v1.14.8
+    source: factory
+    installer: nocloud
 
   # Mute Datadog for exactly the node being upgraded with a downtime, and lift it
   # afterwards. A downtime mutes notifications for a scope and ends by itself; no
