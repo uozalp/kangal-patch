@@ -34,6 +34,15 @@ description: Every PatchPlan field with its default.
 | `prePull.mode` | string | `all` or `perGroup` | `all` |
 | `prePull.concurrency` | int | Nodes pulling at the same time | `2` |
 | `prePull.timeout` | duration | How long a node may keep failing to pull before it counts as a failure | `10m` |
+| `etcdSnapshot.enabled` | bool | Snapshot etcd and upload it to S3 before control plane nodes, see [etcd snapshot](../guides/etcd-snapshot.md) | `false` |
+| `etcdSnapshot.clusterName` | string | Folder in the bucket; required when enabled | |
+| `etcdSnapshot.s3.bucket` / `prefix` / `region` | string | Destination bucket; the key is `<prefix>/<clusterName>/<plan>/<time>-<version>.snapshot` | |
+| `etcdSnapshot.s3.endpoint` / `forcePathStyle` | string / bool | For MinIO, Ceph, R2 and similar | |
+| `etcdSnapshot.s3.secretRef` | object | Secret in the operator namespace with `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; without it the ambient credentials are used | |
+| `etcdSnapshot.s3.kmsKeyID` | string | SSE-KMS key; SSE-S3 is requested without it | |
+| `etcdSnapshot.retain` | int | Snapshots kept per plan, `0` keeps all | `0` |
+| `etcdSnapshot.timeout` | duration | How long a snapshot may keep failing before it counts as a failure and blocks control plane nodes | `10m` |
+| `etcdSnapshot.staleAfter` | duration | A snapshot older than this is retaken before the next control plane node (at least `5m`) | `1h` |
 | `hooks.pre` / `hooks.post` | []Hook | Jobs run before and after the rollout, see [Hooks](../guides/hooks.md). Groups have their own `hooks` | `[]` |
 | `hooks.preNode` / `hooks.postNode` | []Hook | Jobs run before and after every node, see [Hooks](../guides/hooks.md) | `[]` |
 | `talosConfig.endpoints` | []string | Talos API endpoints; list several control plane nodes | Endpoints of the Secret's talosconfig |

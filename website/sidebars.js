@@ -24,7 +24,7 @@ module.exports = {
       link: { type: 'generated-index', slug: '/guides', description: 'One page per feature: what it does, how to configure it and how it behaves.' },
       items: [
         { type: 'category', label: 'Planning a rollout', collapsed: false, items: ['guides/rollout-groups', 'guides/maintenance-windows', 'guides/version-upgrades'] },
-        { type: 'category', label: 'Safety', collapsed: false, items: ['guides/preflight-checks', 'guides/health-gate', 'guides/health-checks', 'guides/volume-detach', 'guides/image-pre-pull'] },
+        { type: 'category', label: 'Safety', collapsed: false, items: ['guides/preflight-checks', 'guides/health-gate', 'guides/health-checks', 'guides/volume-detach', 'guides/image-pre-pull', 'guides/etcd-snapshot'] },
         { type: 'category', label: 'Automation', collapsed: false, items: ['guides/hooks', 'guides/auto-update', 'guides/slack-approval'] },
         { type: 'category', label: 'Platforms', collapsed: false, items: ['guides/karpenter'] },
       ],

@@ -330,6 +330,11 @@ type PatchPlanSpec struct {
 	// +optional
 	PrePull *PrePullSpec `json:"prePull,omitempty"`
 
+	// EtcdSnapshot takes an etcd snapshot and uploads it to S3-compatible storage before a control
+	// plane node is upgraded. No control plane node is touched without a fresh snapshot.
+	// +optional
+	EtcdSnapshot *EtcdSnapshotSpec `json:"etcdSnapshot,omitempty"`
+
 	// Hooks are Jobs run before the first node is touched and after the plan finished, and before
 	// and after every node. Groups may declare hooks of their own that run around that group and
 	// its nodes.
@@ -650,6 +655,133 @@ func (p *PatchPlan) PrePull() (enabled bool, mode PrePullMode, concurrency int, 
 	return enabled, mode, concurrency, timeout
 }
 
+// Defaults of spec.etcdSnapshot.
+const (
+	DefaultEtcdSnapshotTimeout    = 10 * time.Minute
+	DefaultEtcdSnapshotStaleAfter = time.Hour
+)
+
+// EtcdSnapshotSpec configures the etcd snapshot taken before control plane nodes are upgraded. A
+// snapshot older than staleAfter is retaken before the next control plane node. Restore is manual.
+// +kubebuilder:validation:XValidation:rule="!self.enabled || (has(self.clusterName) && size(self.clusterName) > 0)",message="etcdSnapshot.clusterName is required when enabled"
+type EtcdSnapshotSpec struct {
+	// Enabled turns the snapshot on.
+	Enabled bool `json:"enabled"`
+
+	// ClusterName is the folder the snapshots are stored in, so one bucket can serve many clusters.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$"
+	// +optional
+	ClusterName string `json:"clusterName,omitempty"`
+
+	// S3 is the destination of the snapshots.
+	S3 EtcdSnapshotS3 `json:"s3"`
+
+	// Retain is how many snapshots to keep per plan; older ones are deleted together with their
+	// checksums. Zero keeps everything.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Retain int `json:"retain,omitempty"`
+
+	// Timeout is how long taking and uploading a snapshot may keep failing, retrying with backoff,
+	// before it counts as one failure towards failurePolicy.maxFailures. Default 10m.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Timeout *metav1.Duration `json:"timeout,omitempty"`
+
+	// StaleAfter is the age after which a snapshot is retaken before the next control plane node.
+	// At least 5m. Default 1h.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	StaleAfter *metav1.Duration `json:"staleAfter,omitempty"`
+}
+
+// EtcdSnapshotS3 locates the bucket the snapshots are uploaded to.
+type EtcdSnapshotS3 struct {
+	// Bucket is the bucket name.
+	// +kubebuilder:validation:MinLength=1
+	Bucket string `json:"bucket"`
+
+	// Prefix is prepended to the object key, which is <prefix>/<clusterName>/<plan>/<time>-<version>.snapshot.
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+
+	// Region of the bucket.
+	// +optional
+	Region string `json:"region,omitempty"`
+
+	// Endpoint is set for MinIO, Ceph, R2 and similar.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// ForcePathStyle uses path-style addressing, usually needed for MinIO.
+	// +optional
+	ForcePathStyle bool `json:"forcePathStyle,omitempty"`
+
+	// SecretRef references a Secret in the operator namespace with AWS_ACCESS_KEY_ID and
+	// AWS_SECRET_ACCESS_KEY. Without it the ambient credentials (IRSA, Pod Identity) are used.
+	// +optional
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+
+	// KMSKeyID requests SSE-KMS with this key; without it SSE-S3 is requested.
+	// +optional
+	KMSKeyID string `json:"kmsKeyID,omitempty"`
+}
+
+// EtcdSnapshotState is the outcome of the latest etcd snapshot attempt.
+// +kubebuilder:validation:Enum=Succeeded;Failed;Skipped
+type EtcdSnapshotState string
+
+const (
+	EtcdSnapshotSucceeded EtcdSnapshotState = "Succeeded"
+	// EtcdSnapshotFailed means the snapshot kept failing for etcdSnapshot.timeout. The other fields
+	// then describe the last successful snapshot, if there is one.
+	EtcdSnapshotFailed EtcdSnapshotState = "Failed"
+	// EtcdSnapshotSkipped means etcd is not managed by Talos (healthGate.etcd is false).
+	EtcdSnapshotSkipped EtcdSnapshotState = "Skipped"
+)
+
+// EtcdSnapshotStatus describes the latest etcd snapshot.
+type EtcdSnapshotStatus struct {
+	State EtcdSnapshotState `json:"state"`
+
+	// +optional
+	Bucket string `json:"bucket,omitempty"`
+	// Key is the object key of the snapshot; the checksum is stored at <key>.sha256.
+	// +optional
+	Key string `json:"key,omitempty"`
+	// Size is the snapshot size in bytes.
+	// +optional
+	Size int64 `json:"size,omitempty"`
+	// +optional
+	SHA256 string `json:"sha256,omitempty"`
+	// +optional
+	TakenAt *metav1.Time `json:"takenAt,omitempty"`
+	// Node is the control plane node the snapshot was taken from.
+	// +optional
+	Node string `json:"node,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// EtcdSnapshot resolves spec.etcdSnapshot with its defaults. spec is nil when the feature is off.
+func (p *PatchPlan) EtcdSnapshot() (spec *EtcdSnapshotSpec, timeout, staleAfter time.Duration) {
+	spec = p.Spec.EtcdSnapshot
+	if spec == nil || !spec.Enabled {
+		return nil, 0, 0
+	}
+	timeout, staleAfter = DefaultEtcdSnapshotTimeout, DefaultEtcdSnapshotStaleAfter
+	if spec.Timeout != nil {
+		timeout = spec.Timeout.Duration
+	}
+	if spec.StaleAfter != nil {
+		staleAfter = max(spec.StaleAfter.Duration, 5*time.Minute)
+	}
+	return spec, timeout, staleAfter
+}
+
 // DefaultHealthGateTimeout is how long a node may wait for the health gate when unset.
 const DefaultHealthGateTimeout = 10 * time.Minute
 
@@ -943,7 +1075,7 @@ type SecretReference struct {
 // PatchPlanStatus defines the observed state of PatchPlan
 type PatchPlanStatus struct {
 	// Phase represents the current phase of the patching operation
-	// +kubebuilder:validation:Enum=Pending;Preflighting;PrePulling;PreHooks;InProgress;Paused;Cancelled;Completed;Failed;Watching
+	// +kubebuilder:validation:Enum=Pending;Preflighting;PrePulling;PreHooks;SnapshottingEtcd;InProgress;Paused;Cancelled;Completed;Failed;Watching
 	Phase PatchPhase `json:"phase,omitempty"`
 
 	// AutoUpdate reports the release watcher state. Only set on auto-update templates.
@@ -1015,6 +1147,15 @@ type PatchPlanStatus struct {
 	// Hooks records every hook started, so none is run twice.
 	// +optional
 	Hooks []HookStatus `json:"hooks,omitempty"`
+
+	// EtcdSnapshot is the latest etcd snapshot of the plan. Only set when spec.etcdSnapshot is enabled.
+	// +optional
+	EtcdSnapshot *EtcdSnapshotStatus `json:"etcdSnapshot,omitempty"`
+
+	// EtcdSnapshotFailures is the number of times the etcd snapshot kept failing longer than
+	// etcdSnapshot.timeout. Each counts like a failed node towards failurePolicy.maxFailures.
+	// +optional
+	EtcdSnapshotFailures int `json:"etcdSnapshotFailures,omitempty"`
 
 	// HistoryPurged is set once the finished PatchJobs were removed after spec.retention.history.
 	// The plan is frozen from then on.
@@ -1210,11 +1351,13 @@ const (
 	PatchPhasePreflighting PatchPhase = "Preflighting"
 	PatchPhasePrePulling   PatchPhase = "PrePulling"
 	PatchPhasePreHooks     PatchPhase = "PreHooks"
-	PatchPhaseInProgress   PatchPhase = "InProgress"
-	PatchPhasePaused       PatchPhase = "Paused"
-	PatchPhaseCancelled    PatchPhase = "Cancelled"
-	PatchPhaseCompleted    PatchPhase = "Completed"
-	PatchPhaseFailed       PatchPhase = "Failed"
+	// PatchPhaseSnapshottingEtcd is the phase while the etcd snapshot before a control plane node is taken.
+	PatchPhaseSnapshottingEtcd PatchPhase = "SnapshottingEtcd"
+	PatchPhaseInProgress       PatchPhase = "InProgress"
+	PatchPhasePaused           PatchPhase = "Paused"
+	PatchPhaseCancelled        PatchPhase = "Cancelled"
+	PatchPhaseCompleted        PatchPhase = "Completed"
+	PatchPhaseFailed           PatchPhase = "Failed"
 	// PatchPhaseWatching is the phase of an auto-update template that is waiting for new releases.
 	PatchPhaseWatching PatchPhase = "Watching"
 )

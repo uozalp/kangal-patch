@@ -18,6 +18,8 @@ type Node struct {
 	Message string
 	// Duration is how long the node took; zero until its PatchJob has finished.
 	Duration time.Duration
+	// ControlPlane is true for control plane nodes.
+	ControlPlane bool
 }
 
 // Snapshot is the complete state of a rollout. Channels render it and decide from the rendering
@@ -34,6 +36,8 @@ type Snapshot struct {
 	Halted bool
 	// Nodes are in rollout order.
 	Nodes []Node
+	// EtcdSnapshot is the latest etcd snapshot, nil when there is none.
+	EtcdSnapshot *patchv1alpha1.EtcdSnapshotStatus
 }
 
 // Finished reports whether the rollout reached a terminal phase.

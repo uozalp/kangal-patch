@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/siderolabs/talos/pkg/machinery/api/common"
 	machineapi "github.com/siderolabs/talos/pkg/machinery/api/machine"
 	"github.com/siderolabs/talos/pkg/machinery/client"
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
@@ -263,6 +264,60 @@ func TestEtcdMembersProblem(t *testing.T) {
 			got := etcdMembersProblem(tc.members, tc.nodes)
 			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 				t.Fatalf("got %q, want containing %q", got, tc.want)
+			}
+		})
+	}
+}
+
+type fakeSnapshotMachine struct {
+	machineapi.MachineServiceClient
+	chunks [][]byte
+	end    error
+}
+
+func (f *fakeSnapshotMachine) EtcdSnapshot(context.Context, *machineapi.EtcdSnapshotRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[common.Data], error) {
+	return &fakeSnapshotStream{f: f}, nil
+}
+
+type fakeSnapshotStream struct {
+	grpc.ClientStream
+	f *fakeSnapshotMachine
+}
+
+func (s *fakeSnapshotStream) CloseSend() error { return nil }
+
+func (s *fakeSnapshotStream) Recv() (*common.Data, error) {
+	if len(s.f.chunks) == 0 {
+		return nil, s.f.end
+	}
+	chunk := s.f.chunks[0]
+	s.f.chunks = s.f.chunks[1:]
+	return &common.Data{Bytes: chunk}, nil
+}
+
+func TestEtcdSnapshot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end     error
+		wantErr string
+	}{
+		"complete stream":  {io.EOF, ""},
+		"mid-stream error": {status.Error(codes.Unavailable, "etcd went away"), "etcd went away"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &Client{client: &client.Client{MachineClient: &fakeSnapshotMachine{chunks: [][]byte{[]byte("ab"), []byte("cd")}, end: tc.end}}}
+			r, err := c.EtcdSnapshot(context.Background(), "10.0.0.1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(r)
+			if tc.wantErr == "" {
+				if err != nil || string(got) != "abcd" {
+					t.Fatalf("got %q, %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
 			}
 		})
 	}

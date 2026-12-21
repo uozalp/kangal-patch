@@ -12,6 +12,7 @@ Ready-to-apply manifests are in [config/samples](https://github.com/uozalp/kanga
 | [custom-groups.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/custom-groups.yaml) | Custom rollout groups with a defined order |
 | [node-hooks-datadog.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/node-hooks-datadog.yaml) | Mute Datadog for each node while it is upgraded |
 | [maintenance-window.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/maintenance-window.yaml) | Restrict patching to maintenance windows |
+| [etcd-snapshot.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/etcd-snapshot.yaml) | etcd snapshot to S3 before the control plane, with its Secret |
 | [auto-update.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update.yaml) | Follow upstream Talos releases |
 | [auto-update-slack-approval.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update-slack-approval.yaml) | Auto-update with approval in Slack |
 | [karpenter-upgrade.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/karpenter-upgrade.yaml) | Control plane in place, Karpenter workers replaced |

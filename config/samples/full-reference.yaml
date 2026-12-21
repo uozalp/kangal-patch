@@ -214,6 +214,24 @@ spec:
     timeout: 10m                 # default 10m; then it counts as one failure and the node is upgraded without pre-pull
 
   # ---------------------------------------------------------------------------
+  # etcd snapshot uploaded to S3 before control plane nodes (off unless enabled)
+  # ---------------------------------------------------------------------------
+  etcdSnapshot:
+    enabled: false
+    clusterName: prod-eu-1       # required when enabled; stored under <prefix>/<clusterName>/<plan name>/
+    s3:
+      bucket: acme-etcd-snapshots
+      prefix: prod
+      region: eu-north-1
+      # endpoint: https://minio.example.com   # MinIO, Ceph, R2 and similar
+      # forcePathStyle: true
+      # kmsKeyID: ""                          # SSE-KMS; SSE-S3 is requested without it
+      # secretRef: {name: kangal-etcd-s3}     # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY; omit for IRSA / Pod Identity
+    retain: 5                    # snapshots kept per plan; 0 keeps all
+    timeout: 10m                 # default 10m
+    staleAfter: 1h               # default 1h; retaken before the next control plane node when older
+
+  # ---------------------------------------------------------------------------
   # Hooks (max 16 per list): containers run as Jobs in an allowed hook namespace
   # (operator flag --hook-namespaces; hooks are rejected when unset), one at
   # a time, as non-root with a read-only root filesystem (/tmp writable).

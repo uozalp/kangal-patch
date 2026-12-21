@@ -391,6 +391,17 @@ func (c *Client) PullImage(ctx context.Context, nodeName, image string, stall ti
 	return fmt.Errorf("failed to pull %s on node %s: %w", image, nodeName, err)
 }
 
+// EtcdSnapshot streams a snapshot of the etcd member on nodeName. It needs the os:etcd:backup (or
+// os:admin) role. The stream has no call timeout of its own: cancel ctx to abort it, and read the
+// whole stream before trusting it, as a mid-stream failure surfaces as a read error.
+func (c *Client) EtcdSnapshot(ctx context.Context, nodeName string) (io.ReadCloser, error) {
+	stream, err := c.client.EtcdSnapshot(client.WithNode(ctx, nodeName), &machineapi.EtcdSnapshotRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to start etcd snapshot on node %s: %w", nodeName, err)
+	}
+	return stream, nil
+}
+
 // Close closes the Talos client connection
 func (c *Client) Close() error {
 	if c.client != nil {

@@ -48,6 +48,7 @@ const (
 	reasonInvalidLabelValue          = "InvalidLabelValue"
 	reasonInvalidHookNamespace       = "InvalidHookNamespace"
 	reasonReservedHookEnv            = "ReservedHookEnv"
+	reasonEtcdSnapshotUnavailable    = "EtcdSnapshotUnavailable"
 )
 
 const (
@@ -192,6 +193,7 @@ func (r *PatchPlanReconciler) runPreflight(ctx context.Context, patchPlan *patch
 	checkHealthCheckExpressions(&patchPlan.Spec, res)
 	r.checkHooks(&patchPlan.Spec, res)
 	checkLabelValues(patchPlan.Name, names, res)
+	r.checkEtcdSnapshot(ctx, patchPlan, rollout, res)
 	checkUpgradeOrder(patchPlan.Spec.Target, rollout, res)
 	r.checkAPIServerSkew(patchPlan.Spec.Target, rollout, res)
 	if err := rollout.CheckControlPlaneQuorum(); err != nil {
@@ -309,7 +311,7 @@ func checkKubeletSkew(targetVersion, apiServerVersion string, res *preflightResu
 // simultaneously applied plans proceeds.
 func blocksPlan(other, plan *patchv1alpha1.PatchPlan) bool {
 	switch other.Status.Phase {
-	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
+	case patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseSnapshottingEtcd, patchv1alpha1.PatchPhaseInProgress, patchv1alpha1.PatchPhasePaused:
 		return true
 	case "", patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePreflighting:
 		if !other.CreationTimestamp.Equal(&plan.CreationTimestamp) {

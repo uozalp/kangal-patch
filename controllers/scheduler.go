@@ -79,6 +79,10 @@ func (r *PatchPlanReconciler) scheduleNodes(ctx context.Context, patchPlan *patc
 			return ctrl.Result{RequeueAfter: wait}, err
 		}
 
+		if wait, err := r.gateOnEtcdSnapshot(ctx, patchPlan, group, pending); err != nil || wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, err
+		}
+
 		if err := r.markInProgress(ctx, patchPlan); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -166,7 +170,7 @@ func delayRemaining(patchPlan *patchv1alpha1.PatchPlan, jobsByNode map[string]*p
 // markInProgress moves the plan to InProgress before a job is created (also resumes after a failure or completion).
 func (r *PatchPlanReconciler) markInProgress(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) error {
 	switch patchPlan.Status.Phase {
-	case patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseFailed,
+	case patchv1alpha1.PatchPhasePending, patchv1alpha1.PatchPhasePrePulling, patchv1alpha1.PatchPhasePreHooks, patchv1alpha1.PatchPhaseSnapshottingEtcd, patchv1alpha1.PatchPhaseFailed,
 		patchv1alpha1.PatchPhaseCompleted, patchv1alpha1.PatchPhaseCancelled, "":
 	default:
 		return nil

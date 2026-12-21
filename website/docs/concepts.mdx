@@ -27,10 +27,11 @@ PatchPlan
    group in `strategy.order`.
 2. Preflight checks run once. Nothing is scheduled until they all pass.
 3. The installer image is pre-pulled onto the nodes.
-4. For each node: cordon and drain → wait for volumes to detach → Talos upgrade → reboot → verify
+4. Before a control plane node, an etcd snapshot is uploaded to S3 if enabled.
+5. For each node: cordon and drain → wait for volumes to detach → Talos upgrade → reboot → verify
    (and, if requested, patch the Kubernetes components and validate them).
-5. Per-group concurrency, timing and failure settings are enforced throughout.
-6. If failures exceed the threshold, the plan halts or pauses according to `failurePolicy`.
+6. Per-group concurrency, timing and failure settings are enforced throughout.
+7. If failures exceed the threshold, the plan halts or pauses according to `failurePolicy`.
 
 ### PatchPlan phases
 
@@ -40,6 +41,7 @@ PatchPlan
 | `Preflighting` | Running preflight checks |
 | `PrePulling` | Pulling the installer image onto the nodes, see [Image pre-pull](./guides/image-pre-pull.md) |
 | `PreHooks` | Running the plan's pre hooks, see [Hooks](./guides/hooks.md) |
+| `SnapshottingEtcd` | Taking the etcd snapshot before a control plane node, see [etcd snapshot](./guides/etcd-snapshot.md) |
 | `InProgress` | Nodes are being patched |
 | `Paused` | Paused by `spec.paused` or by the `Pause` failure policy |
 | `Cancelled` | Scheduling stopped by `spec.cancelled`. Not requeued; setting `cancelled` back to `false` resumes the plan |

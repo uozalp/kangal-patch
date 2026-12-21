@@ -20,6 +20,9 @@ const (
 	maxTableRunes   = 2800
 	maxFailureLines = 5
 	maxFailureRunes = 200
+
+	// RestoreDocsURL explains how to restore etcd from a snapshot.
+	RestoreDocsURL = "https://kangalpatch.ozalp.dk/docs/troubleshooting#restore-etcd-from-a-snapshot"
 )
 
 // rolloutText is the rendering of a rollout snapshot.
@@ -71,16 +74,22 @@ func rolloutFallback(s rollout.Snapshot) string {
 
 func failureText(s rollout.Snapshot, nodes []string) string {
 	var lines []string
+	controlPlaneFailed := false
 	for i := range s.Nodes {
 		n := &s.Nodes[i]
 		if !slices.Contains(nodes, n.Name) {
 			continue
 		}
+		controlPlaneFailed = controlPlaneFailed || n.ControlPlane
 		line := "*Node failed:* " + escapeMrkdwn.Replace(n.Name)
 		if n.Message != "" {
 			line += ": " + escapeMrkdwn.Replace(truncate(n.Message, maxFailureRunes))
 		}
 		lines = append(lines, line)
+	}
+	if st := s.EtcdSnapshot; controlPlaneFailed && st != nil {
+		lines = append(lines, fmt.Sprintf("*etcd snapshot:* s3://%s/%s (sha256 `%s`). <%s|Restore instructions>",
+			escapeMrkdwn.Replace(st.Bucket), escapeMrkdwn.Replace(st.Key), st.SHA256, RestoreDocsURL))
 	}
 	if s.Halted {
 		lines = append(lines, fmt.Sprintf("*Halted, manual action needed* on plan %s.", s.Plan))

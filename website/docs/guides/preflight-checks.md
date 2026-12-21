@@ -10,6 +10,7 @@ Before the first `PatchJob` of a plan is created, the controller runs these chec
 - No other `InProgress` or `Paused` PatchPlan targets any of the same nodes (auto-update templates are ignored).
 - The Kubernetes API reports ready (`/readyz`).
 - The Talos credentials work against the configured endpoints and have the `os:admin` role (checked with an empty dry-run `ApplyConfiguration`, which changes nothing), and every selected node answers on the Talos API.
+- With `etcdSnapshot` enabled and a snapshot taken for some control plane node of the rollout (not when `healthGate.etcd` is false), the Secret exists and the bucket is writable (`EtcdSnapshotUnavailable`).
 - The Talos installer image exists in the registry for nodes that still need the upgrade.
 - Every hook runs in an allowed [hook namespace](./hooks.md#hook-namespaces) and sets no `env` name starting with `KANGAL_` (`ReservedHookEnv`).
 - The Talos/Kubernetes support matrix accepts the combination every node ends up with (the target
