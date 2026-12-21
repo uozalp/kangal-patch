@@ -82,6 +82,88 @@ spec:
                 description: DrainTimeout is the maximum time to wait for node drain
                 pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
                 type: string
+              etcdSnapshot:
+                description: |-
+                  EtcdSnapshot takes an etcd snapshot and uploads it to S3-compatible storage before a control
+                  plane node is upgraded. No control plane node is touched without a fresh snapshot.
+                properties:
+                  clusterName:
+                    description: ClusterName is the folder the snapshots are stored
+                      in, so one bucket can serve many clusters.
+                    maxLength: 63
+                    pattern: ^([a-z0-9]([a-z0-9-]*[a-z0-9])?)?$
+                    type: string
+                  enabled:
+                    description: Enabled turns the snapshot on.
+                    type: boolean
+                  retain:
+                    description: |-
+                      Retain is how many snapshots to keep per plan; older ones are deleted together with their
+                      checksums. Zero keeps everything.
+                    minimum: 0
+                    type: integer
+                  s3:
+                    description: S3 is the destination of the snapshots.
+                    properties:
+                      bucket:
+                        description: Bucket is the bucket name.
+                        minLength: 1
+                        type: string
+                      endpoint:
+                        description: Endpoint is set for MinIO, Ceph, R2 and similar.
+                        type: string
+                      forcePathStyle:
+                        description: ForcePathStyle uses path-style addressing, usually
+                          needed for MinIO.
+                        type: boolean
+                      kmsKeyID:
+                        description: KMSKeyID requests SSE-KMS with this key; without
+                          it SSE-S3 is requested.
+                        type: string
+                      prefix:
+                        description: Prefix is prepended to the object key, which
+                          is <prefix>/<clusterName>/<plan>/<time>-<version>.snapshot.
+                        type: string
+                      region:
+                        description: Region of the bucket.
+                        type: string
+                      secretRef:
+                        description: |-
+                          SecretRef references a Secret in the operator namespace with AWS_ACCESS_KEY_ID and
+                          AWS_SECRET_ACCESS_KEY. Without it the ambient credentials (IRSA, Pod Identity) are used.
+                        properties:
+                          name:
+                            description: Name is the name of the secret
+                            type: string
+                          namespace:
+                            description: Namespace is the namespace of the secret
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - bucket
+                    type: object
+                  staleAfter:
+                    description: |-
+                      StaleAfter is the age after which a snapshot is retaken before the next control plane node.
+                      At least 5m. Default 1h.
+                    pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
+                    type: string
+                  timeout:
+                    description: |-
+                      Timeout is how long taking and uploading a snapshot may keep failing, retrying with backoff,
+                      before it counts as one failure towards failurePolicy.maxFailures. Default 10m.
+                    pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
+                    type: string
+                required:
+                - enabled
+                - s3
+                type: object
+                x-kubernetes-validations:
+                - message: etcdSnapshot.clusterName is required when enabled
+                  rule: '!self.enabled || (has(self.clusterName) && size(self.clusterName)
+                    > 0)'
               evictUnmanagedPods:
                 default: false
                 description: |-
@@ -3422,6 +3504,47 @@ spec:
                   - type
                   type: object
                 type: array
+              etcdSnapshot:
+                description: EtcdSnapshot is the latest etcd snapshot of the plan.
+                  Only set when spec.etcdSnapshot is enabled.
+                properties:
+                  bucket:
+                    type: string
+                  key:
+                    description: Key is the object key of the snapshot; the checksum
+                      is stored at <key>.sha256.
+                    type: string
+                  message:
+                    type: string
+                  node:
+                    description: Node is the control plane node the snapshot was taken
+                      from.
+                    type: string
+                  sha256:
+                    type: string
+                  size:
+                    description: Size is the snapshot size in bytes.
+                    format: int64
+                    type: integer
+                  state:
+                    description: EtcdSnapshotState is the outcome of the latest etcd
+                      snapshot attempt.
+                    enum:
+                    - Succeeded
+                    - Failed
+                    - Skipped
+                    type: string
+                  takenAt:
+                    format: date-time
+                    type: string
+                required:
+                - state
+                type: object
+              etcdSnapshotFailures:
+                description: |-
+                  EtcdSnapshotFailures is the number of times the etcd snapshot kept failing longer than
+                  etcdSnapshot.timeout. Each counts like a failed node towards failurePolicy.maxFailures.
+                type: integer
               failedNodes:
                 default: 0
                 description: FailedNodes is the number of nodes that failed to patch
@@ -3645,6 +3768,7 @@ spec:
                 - Preflighting
                 - PrePulling
                 - PreHooks
+                - SnapshottingEtcd
                 - InProgress
                 - Paused
                 - Cancelled

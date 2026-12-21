@@ -37,6 +37,7 @@ runs preflight checks, and rolls the change out group by group.
 - **Custom health checks** in CEL that hold the rollout until anything in the cluster is healthy
 - **Volume detach wait** after drain, so no PersistentVolume is still attached when a node reboots
 - **Image pre-pull** of the installer image before any node is cordoned
+- **etcd snapshot** uploaded to S3 before control plane nodes are upgraded; no snapshot, no control plane upgrade
 - **Karpenter nodes on AWS** replaced from a freshly published Talos AMI, one by one, under the same rollout rules
 - **Pre and post hooks** that run your Jobs around the rollout, around each group and around each node (backups, pausing CI, muting monitoring for one host)
 - **Failure budgets** that halt or pause the rollout when a threshold is reached

@@ -118,13 +118,18 @@ func (r *PatchPlanReconciler) rolloutSnapshot(ctx context.Context, plan *patchv1
 		Duration: elapsed(plan.Status.StartTime, plan.Status.CompletionTime),
 		Halted:   halted(plan),
 	}
+	if st := plan.Status.EtcdSnapshot; st != nil && st.Key != "" {
+		snap.EtcdSnapshot = st
+	}
 
 	// An invalid strategy is reported through the plan itself; the table is simply empty then.
 	if resolved, err := scheduling.Resolve(nodes, plan.Spec); err == nil {
 		for i := range resolved.Groups {
 			g := &resolved.Groups[i]
 			for j := range g.Nodes {
-				snap.Nodes = append(snap.Nodes, nodeProgress(g.Name, g.Nodes[j].Name, jobsByNode[g.Nodes[j].Name]))
+				n := nodeProgress(g.Name, g.Nodes[j].Name, jobsByNode[g.Nodes[j].Name])
+				n.ControlPlane = nodeutil.IsControlPlane(&g.Nodes[j])
+				snap.Nodes = append(snap.Nodes, n)
 			}
 		}
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/uozalp/kangal-patch/internal/provisioner"
 	"github.com/uozalp/kangal-patch/internal/scheduling"
 	"github.com/uozalp/kangal-patch/internal/slack"
+	"github.com/uozalp/kangal-patch/internal/snapshotstore"
 )
 
 // PatchPlanReconciler reconciles a PatchPlan object
@@ -60,7 +61,13 @@ type PatchPlanReconciler struct {
 	// ImagePublisher publishes the image of provisioner groups; nil disables them.
 	ImagePublisher *ImagePublisher
 
-	prePulls prePullTracker
+	// TakeEtcdSnapshot overrides taking and uploading the etcd snapshot; tests inject a fake.
+	TakeEtcdSnapshot snapshotTaker
+	// NewSnapshotStore overrides opening the snapshot bucket; tests inject a fake.
+	NewSnapshotStore func(context.Context, snapshotstore.S3Config) (snapshotstore.Store, error)
+
+	prePulls      prePullTracker
+	etcdSnapshots etcdSnapshotTracker
 	// createMu serializes the "node and control plane not busy" checks with creating the job.
 	createMu sync.Mutex
 }
@@ -109,6 +116,7 @@ func (r *PatchPlanReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &patchPlan); err != nil {
 		if errors.IsNotFound(err) {
 			r.prePulls.forget(req.Name)
+			r.etcdSnapshots.forget(req.Name)
 			return ctrl.Result{}, nil
 		}
 		logger.Error(err, "unable to fetch PatchPlan")
@@ -186,7 +194,7 @@ func (r *PatchPlanReconciler) reconcileRollout(ctx context.Context, patchPlan *p
 	original := patchPlan.DeepCopy()
 	jobSummary := summarize(patchPlan, rollout, jobsByNode, activeLeases)
 	// Health check waits that exceeded healthGate.timeout, given-up pre-pulls and groups stopped by a pre hook count towards the failure policy like failed nodes
-	failed := jobSummary.Failed + patchPlan.Status.HealthCheckFailures + prePullFailures(&patchPlan.Status) + hookFailures(&patchPlan.Status)
+	failed := jobSummary.Failed + patchPlan.Status.HealthCheckFailures + prePullFailures(&patchPlan.Status) + hookFailures(&patchPlan.Status) + etcdSnapshotFailures(&patchPlan.Status)
 	// Deleting accepted failed jobs (to retry them) must not leave a credit for future failures
 	patchPlan.Status.FailuresAcknowledged = min(patchPlan.Status.FailuresAcknowledged, failed)
 	patchPlan.Status.TargetTalosVersion = patchPlan.Spec.Target.TalosVersion
@@ -372,10 +380,13 @@ func (r *PatchPlanReconciler) failureBudgetExceeded(ctx context.Context, patchPl
 
 // describeFailures splits the failures counted by the failure policy into their causes.
 func describeFailures(patchPlan *patchv1alpha1.PatchPlan, failedCount int) string {
-	healthChecks, prePulls, hooks := patchPlan.Status.HealthCheckFailures, prePullFailures(&patchPlan.Status), hookFailures(&patchPlan.Status)
-	parts := []string{fmt.Sprintf("%d failed node(s)", failedCount-healthChecks-prePulls-hooks)}
+	healthChecks, prePulls, hooks, snapshots := patchPlan.Status.HealthCheckFailures, prePullFailures(&patchPlan.Status), hookFailures(&patchPlan.Status), etcdSnapshotFailures(&patchPlan.Status)
+	parts := []string{fmt.Sprintf("%d failed node(s)", failedCount-healthChecks-prePulls-hooks-snapshots)}
 	if healthChecks > 0 {
 		parts = append(parts, fmt.Sprintf("%d health check timeout(s)", healthChecks))
+	}
+	if snapshots > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed etcd snapshot(s)", snapshots))
 	}
 	if prePulls > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed pre-pull(s)", prePulls))

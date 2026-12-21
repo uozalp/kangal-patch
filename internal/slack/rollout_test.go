@@ -53,3 +53,20 @@ func TestNodeTableDropsFinishedNodesWhenTooLong(t *testing.T) {
 		t.Fatalf("table = %q", table)
 	}
 }
+
+func TestFailureTextPointsAtTheEtcdSnapshotOnlyForControlPlaneFailures(t *testing.T) {
+	snap := rollout.Snapshot{
+		Plan: "plan",
+		Nodes: []rollout.Node{
+			{Name: "cp-1", ControlPlane: true, Phase: patchv1alpha1.PatchJobPhaseFailed},
+			{Name: "w-1", Phase: patchv1alpha1.PatchJobPhaseFailed},
+		},
+		EtcdSnapshot: &patchv1alpha1.EtcdSnapshotStatus{Bucket: "b", Key: "c/plan/x.snapshot", SHA256: "abc"},
+	}
+	if text := failureText(snap, []string{"cp-1"}); !strings.Contains(text, "s3://b/c/plan/x.snapshot") || !strings.Contains(text, "abc") || !strings.Contains(text, RestoreDocsURL) {
+		t.Errorf("control plane failure must name the snapshot, checksum and restore docs, got %q", text)
+	}
+	if text := failureText(snap, []string{"w-1"}); strings.Contains(text, "snapshot") {
+		t.Errorf("worker failure must not mention the snapshot, got %q", text)
+	}
+}
