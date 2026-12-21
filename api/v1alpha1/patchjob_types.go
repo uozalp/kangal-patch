@@ -76,7 +76,7 @@ type PatchJobStatus struct {
 	// +optional
 	CurrentTalosVersion string `json:"currentTalosVersion,omitempty"`
 
-	// TargetTalosVersion is the extracted Talos version tag for display (e.g., v1.11.5)
+	// TargetTalosVersion is the extracted Talos version tag for display (e.g., v1.14.8)
 	// +optional
 	TargetTalosVersion string `json:"targetTalosVersion,omitempty"`
 

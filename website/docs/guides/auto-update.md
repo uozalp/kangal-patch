@@ -11,8 +11,8 @@ nodes itself. Every `checkInterval` it creates a child PatchPlan named `<templat
 
 ```
 Auto-update PatchPlan (Watching, patches no nodes itself)
-  +-- child PatchPlan <template>-v1.14.1   -> PatchJobs per node
-  +-- child PatchPlan <template>-v1.14.2   -> PatchJobs per node
+  +-- child PatchPlan <template>-v1.14.7   -> PatchJobs per node
+  +-- child PatchPlan <template>-v1.14.8   -> PatchJobs per node
 ```
 
 Because children copy the template's `target`, set `source: factory` on templates that will

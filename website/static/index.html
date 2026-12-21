@@ -341,7 +341,7 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
 
     <div class="sim" id="sim">
       <pre class="sim-status" id="sim-status" aria-hidden="true"></pre>
-      <p class="sr-only" id="sim-sr">Simulation of an auto-update to Talos v1.12.1. A Slack message announces the release with Approve release and Reject release buttons. Once two approvers have approved, a PatchPlan upgrades three control plane nodes and six worker nodes in place. It then holds four Karpenter nodes, publishes the Talos AMI and releases the nodes two at a time for Karpenter to replace. A reply in the Slack thread lists each node with its group, phase and time. Use the buttons below to run, pause, restart, or make the next node fail.</p>
+      <p class="sr-only" id="sim-sr">Simulation of an auto-update to Talos v1.14.8. A Slack message announces the release with Approve release and Reject release buttons. Once two approvers have approved, a PatchPlan upgrades three control plane nodes and six worker nodes in place. It then holds four Karpenter nodes, publishes the Talos AMI and releases the nodes two at a time for Karpenter to replace. A reply in the Slack thread lists each node with its group, phase and time. Use the buttons below to run, pause, restart, or make the next node fail.</p>
       <div class="sim-grid">
         <div>
           <div id="sim-nodes" aria-hidden="true"></div>
@@ -362,8 +362,8 @@ code, kbd { font-family: var(--mono); font-size: 0.9em; }
             <img src="favicon.png" alt="" width="30" height="30">
             <div>
               <div class="who">KangalPatch<span>APP</span></div>
-              <div class="ttl">Talos v1.12.1 is available</div>
-              <p><b>Plan:</b> prod<br><b>Cluster name:</b> prod<br><b>Environment:</b> Production<br><b>Current version:</b> v1.12.0</p>
+              <div class="ttl">Talos v1.14.8 is available</div>
+              <p><b>Plan:</b> prod<br><b>Cluster name:</b> prod<br><b>Environment:</b> Production<br><b>Current version:</b> v1.14.7</p>
               <p class="lnk">View the full release notes on GitHub</p>
               <div id="sim-approval"></div>
             </div>
@@ -562,7 +562,7 @@ metadata:
   name: simple-upgrade
 spec:
   target:
-    talosVersion: v1.11.6
+    talosVersion: v1.14.8
     source: factory
     installer: nocloud
 
@@ -608,7 +608,7 @@ spec:
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="term">$ kubectl get patchplan -w
 NAME             PHASE       TALOSTARGET   K8STARGET   TOTAL   RUNNING   COMPLETED   FAILED   AGE
-simple-upgrade   Completed   v1.11.6                   6       0         6           0        79m
+simple-upgrade   Completed   v1.14.8                   6       0         6           0        79m
 
 $ kubectl get patchjob</code></pre>
         </div>
@@ -753,7 +753,7 @@ helm upgrade kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch --reuse-values 
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="yaml">spec:
   target:
-    talosVersion: v1.12.1
+    talosVersion: v1.14.8
     source: factory
     installer: aws
     schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
@@ -932,7 +932,7 @@ kubectl patch patchplan simple-upgrade --type merge -p '{"spec":{"cancelled":tru
     { name: "workers", conc: 2, nodes: ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6"], secs: [80, 79, 80, 124, 79, 110] },
     { name: "karpenter", conc: 2, replaced: true, nodes: ["karp-1", "karp-2", "karp-3", "karp-4"], secs: [131, 148, 126, 139] }
   ];
-  var TARGET = "v1.12.1", TICK_MS = 600, STEP = 10; // simulated seconds per tick
+  var TARGET = "v1.14.8", TICK_MS = 600, STEP = 10; // simulated seconds per tick
   var TEMPLATE = "prod", PLAN = TEMPLATE + "-" + TARGET, APPROVERS = ["alice", "bob"];
   var HALT_MSG = "failure policy Halt: 1 failed node(s), maxFailures 1";
   var AMI = "ami-0d3f9a61c2b7e4f58", REPLACE_TIMEOUT = 300;

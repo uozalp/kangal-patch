@@ -71,7 +71,7 @@ Mark a group with `provisioner.karpenter` (full example:
 
 ```yaml
 spec:
-  target: {talosVersion: v1.12.3, source: factory, installer: aws}
+  target: {talosVersion: v1.14.8, source: factory, installer: aws}
   groups:
     controlPlane: {concurrency: 1}        # in place
     pool-a:

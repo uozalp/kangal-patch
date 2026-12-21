@@ -59,7 +59,7 @@ because a kubelet must never run newer than the control plane it connects to.
 
 | Field | Type | Description | Default |
 |-------|------|-------------|---------|
-| `talosVersion` | string | Upgrades Talos OS, e.g. `v1.12.1`. Omit to leave Talos untouched | - |
+| `talosVersion` | string | Upgrades Talos OS, e.g. `v1.14.8`. Omit to leave Talos untouched | - |
 | `kubernetesVersion` | string | Upgrades Kubernetes components, e.g. `v1.32.4`; can be combined with `talosVersion`. Patches the kubelet, on control plane nodes the kube-apiserver, controller-manager and scheduler static pods, and the cluster-wide kube-proxy DaemonSet. No drain or reboot required | - |
 | `source` | string | How the Talos installer image is resolved: `factory` (recommended; required from Talos 1.14) or `ghcr` (legacy, Talos < 1.14). See [Talos installer source](../getting-started/first-plan.md#talos-installer-source) | `ghcr` |
 | `installer` | string | Installer type, e.g. `aws`, `nocloud`. Required when `source=factory` | - |
