@@ -13,7 +13,7 @@ description: Install the operator with Helm or kubectl.
 
 ```bash
 helm install kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch \
-  --version 0.5.0 \
+  --version 0.6.0 \
   --namespace kangal-patch \
   --create-namespace
 ```
