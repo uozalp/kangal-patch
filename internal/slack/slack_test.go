@@ -170,6 +170,20 @@ func Test_BlocksButtonsOnlyWhilePending(t *testing.T) {
 	}
 }
 
+func Test_BlocksShowPromotionNote(t *testing.T) {
+	rec := pending(1)
+	rec.PromotionNote = "promotion gate overridden by annotation"
+	var got []string
+	for _, b := range Blocks(&patchv1alpha1.PatchPlan{}, rec, nil) {
+		if s, ok := b.(*slackgo.SectionBlock); ok && s.Text != nil {
+			got = append(got, s.Text.Text)
+		}
+	}
+	if !strings.Contains(strings.Join(got, "\n"), "*Promotion:* promotion gate overridden by annotation") {
+		t.Fatalf("blocks = %q", got)
+	}
+}
+
 func Test_PlanFields(t *testing.T) {
 	plan := &patchv1alpha1.PatchPlan{ObjectMeta: metav1.ObjectMeta{Name: "p", Annotations: map[string]string{
 		patchv1alpha1.AnnotationSlackFieldPrefix + "environment":  "Production",

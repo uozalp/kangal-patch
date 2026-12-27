@@ -232,6 +232,10 @@ func Blocks(plan *patchv1alpha1.PatchPlan, rec *patchv1alpha1.ApprovalRecord, re
 		lines = append(lines, "*Released:* "+rel.PublishedAt.UTC().Format("2006-01-02"))
 	}
 
+	if rec.PromotionNote != "" {
+		lines = append(lines, "*Promotion:* "+rec.PromotionNote)
+	}
+
 	blocks := []slackgo.Block{
 		slackgo.NewHeaderBlock(slackgo.NewTextBlockObject(slackgo.PlainTextType, "Talos "+rec.Version+" is available", false, false)),
 		slackgo.NewSectionBlock(text(strings.Join(lines, "\n")), nil, nil),

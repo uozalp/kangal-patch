@@ -40,6 +40,92 @@ type AutoUpdateSpec struct {
 	// Approval requires a person to approve each release before its child PatchPlan is created.
 	// +optional
 	Approval *ApprovalSpec `json:"approval,omitempty"`
+
+	// Promotion shares rollout results between clusters through an OCI registry, so a downstream
+	// cluster only takes releases an upstream cluster has completed.
+	// +optional
+	Promotion *PromotionSpec `json:"promotion,omitempty"`
+}
+
+// PromotionSpec configures the promotion gate. Clusters cannot see each other; the upstream cluster
+// publishes a small record per completed version to an OCI repository and the downstream cluster reads it.
+type PromotionSpec struct {
+	// Publish records every version this plan rolls out to all nodes without failures.
+	// +optional
+	Publish *PromotionPublish `json:"publish,omitempty"`
+
+	// WaitFor holds back a release until every listed stage has completed it.
+	// +kubebuilder:validation:MaxItems=8
+	// +optional
+	WaitFor []PromotionSource `json:"waitFor,omitempty"`
+}
+
+// PromotionPublish names where this cluster publishes its completed versions.
+type PromotionPublish struct {
+	// Stage names this cluster in the chain, for example "test". It becomes part of the tag.
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	// +kubebuilder:validation:MaxLength=63
+	Stage string `json:"stage"`
+
+	// OCI is the repository records are pushed to, for example ghcr.io/acme/kangal-promotions.
+	// +kubebuilder:validation:MinLength=1
+	OCI string `json:"oci"`
+
+	// SecretRef references a kubernetes.io/dockerconfigjson Secret in the operator namespace with push
+	// rights. If omitted, ambient credentials are used.
+	// +optional
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+}
+
+// PromotionSource names an upstream stage a release must have completed.
+type PromotionSource struct {
+	// Stage is the upstream stage, as set in its publish.stage.
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	// +kubebuilder:validation:MaxLength=63
+	Stage string `json:"stage"`
+
+	// OCI is the repository the upstream cluster publishes to.
+	// +kubebuilder:validation:MinLength=1
+	OCI string `json:"oci"`
+
+	// Soak is how long a version must have been completed upstream before it is used here.
+	// +kubebuilder:default="0s"
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern="^([0-9]+(\\.[0-9]+)?(s|m|h))+$"
+	// +optional
+	Soak metav1.Duration `json:"soak,omitempty"`
+
+	// SecretRef references a kubernetes.io/dockerconfigjson Secret in the operator namespace with pull
+	// rights. If omitted, ambient credentials and anonymous access are used.
+	// +optional
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+}
+
+// PromotionStatus reports the promotion gate of an auto-update template.
+type PromotionStatus struct {
+	// Published lists the versions recorded in the publish repository.
+	// +optional
+	Published []string `json:"published,omitempty"`
+
+	// PublishError is the last error publishing a record; it is retried every 5 minutes.
+	// +optional
+	PublishError string `json:"publishError,omitempty"`
+
+	// PublishFailedAt is when the last publish attempt failed. It is empty while PublishError is.
+	// +optional
+	PublishFailedAt *metav1.Time `json:"publishFailedAt,omitempty"`
+
+	// Problems lists the promotion repositories that could not be reached or refused the credentials.
+	// +optional
+	Problems []string `json:"problems,omitempty"`
+
+	// HeldBack explains why each newer release is not rolled out yet.
+	// +optional
+	HeldBack []string `json:"heldBack,omitempty"`
+
+	// OverrideIgnored explains an override annotation that did not name an eligible release.
+	// +optional
+	OverrideIgnored string `json:"overrideIgnored,omitempty"`
 }
 
 // ApprovalSpec configures how releases are approved. The channel, approvers and the number of
@@ -101,6 +187,11 @@ type ApprovalRecord struct {
 	PreviousVersion string `json:"previousVersion,omitempty"`
 
 	State ApprovalState `json:"state"`
+
+	// PromotionNote is the promotion gate evidence shown with the release, for example
+	// "completed in test 3 days ago", or that the gate was overridden.
+	// +optional
+	PromotionNote string `json:"promotionNote,omitempty"`
 
 	// RequiredApprovals is the number of approvals needed, fixed when the release was announced.
 	RequiredApprovals int32 `json:"requiredApprovals"`
@@ -165,6 +256,10 @@ type AutoUpdateStatus struct {
 	// Approval is the state of the release approvals.
 	// +optional
 	Approval *ApprovalStatus `json:"approval,omitempty"`
+
+	// Promotion is the state of the promotion gate.
+	// +optional
+	Promotion *PromotionStatus `json:"promotion,omitempty"`
 }
 
 // TargetSpec defines the target Talos and/or Kubernetes version specification.
@@ -1365,6 +1460,15 @@ const (
 // LabelParentPlan is set on child PatchPlans created by an auto-update template and holds the
 // template's name.
 const LabelParentPlan = "kangalpatch.ozalp.dk/parent"
+
+// Annotations of the promotion gate. AnnotationPromotionOverride is set by the user on an auto-update
+// template and names one release that bypasses the gate; the operator never changes it. It stops
+// mattering once that release is rolled out. AnnotationPromotionOverridden is set by the operator on
+// the child PatchPlan created for the overridden release.
+const (
+	AnnotationPromotionOverride   = "kangalpatch.ozalp.dk/promotion-override"
+	AnnotationPromotionOverridden = "kangalpatch.ozalp.dk/promotion-overridden"
+)
 
 // AnnotationSlackFieldPrefix marks annotations on an auto-update template that are shown as fields in
 // its Slack approval message: slack.kangalpatch.ozalp.dk/environment: Production is shown as

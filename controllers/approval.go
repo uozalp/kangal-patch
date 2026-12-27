@@ -174,7 +174,7 @@ func (r *PatchPlanReconciler) releaseFor(ctx context.Context, version string) *r
 // announceRelease reconciles the pending approval with the release the auto-update selected: a
 // pending approval for any other release is superseded, and a new release is announced.
 // target is nil when there is nothing to roll out.
-func (r *PatchPlanReconciler) announceRelease(ctx context.Context, plan *patchv1alpha1.PatchPlan, target *release.Release, previous release.Version) error {
+func (r *PatchPlanReconciler) announceRelease(ctx context.Context, plan *patchv1alpha1.PatchPlan, target *release.Release, previous release.Version, promotionNote string) error {
 	spec := plan.Spec.Target.AutoUpdate
 	targetVersion := ""
 	if target != nil {
@@ -205,6 +205,7 @@ func (r *PatchPlanReconciler) announceRelease(ctx context.Context, plan *patchv1
 		Version:           targetVersion,
 		PreviousVersion:   previous.String(),
 		State:             patchv1alpha1.ApprovalPending,
+		PromotionNote:     promotionNote,
 		RequiredApprovals: int32(r.Slack.Required()),
 		AnnouncedAt:       metav1.NewTime(now),
 	}

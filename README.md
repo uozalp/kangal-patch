@@ -43,6 +43,7 @@ runs preflight checks, and rolls the change out group by group.
 - **Failure budgets** that halt or pause the rollout when a threshold is reached
 - **Maintenance windows** with date exclusions
 - **Auto-update** that follows upstream Talos releases, with a minimum release age, optionally approved in Slack
+- **Promotion gate** that holds a release back until an upstream cluster (for example test) has completed it, shared through an OCI registry
 - **Pause, resume and cancel** for manual intervention
 - **Live status tracking** per plan, group and node
 - **Automatic cleanup** of finished `PatchJobs` after a retention period

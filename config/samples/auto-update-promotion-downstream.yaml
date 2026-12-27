@@ -1,0 +1,39 @@
+apiVersion: kangalpatch.ozalp.dk/v1alpha1
+kind: PatchPlan
+metadata:
+  name: prod
+  # To roll out a release that test has not completed, annotate with the exact version:
+  #   kangalpatch.ozalp.dk/promotion-override: v1.14.8
+spec:
+  # Downstream (prod) cluster: takes a release only after stage "test" completed it and 72h passed
+  target:
+    autoUpdate:
+      enabled: true
+      allow: patch
+      minReleaseAge: 72h
+      promotion:
+        waitFor:
+          - stage: test
+            oci: ghcr.io/acme/kangal-promotions
+            soak: 72h
+            secretRef:
+              name: kangal-promotions-pull   # optional; omit for a public repository
+    source: factory
+    installer: nocloud
+
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/os: linux
+  strategy:
+    order: [controlPlane, workers]
+  groups:
+    controlPlane: {concurrency: 1}
+    workers: {concurrency: 1}
+  failurePolicy:
+    type: Halt
+    maxFailures: 1
+
+  talosConfig:
+    secretRef:
+      name: talos-credentials
+      namespace: kangal-patch

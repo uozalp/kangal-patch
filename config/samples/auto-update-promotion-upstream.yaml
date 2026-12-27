@@ -1,0 +1,35 @@
+apiVersion: kangalpatch.ozalp.dk/v1alpha1
+kind: PatchPlan
+metadata:
+  name: test
+spec:
+  # Upstream (test) cluster: records every Talos version it completed without failed nodes
+  target:
+    autoUpdate:
+      enabled: true
+      allow: patch
+      promotion:
+        publish:
+          stage: test
+          oci: ghcr.io/acme/kangal-promotions
+          secretRef:
+            name: kangal-promotions-push   # dockerconfigjson Secret in the operator namespace
+    source: factory
+    installer: nocloud
+
+  nodeSelector:
+    matchLabels:
+      kubernetes.io/os: linux
+  strategy:
+    order: [controlPlane, workers]
+  groups:
+    controlPlane: {concurrency: 1}
+    workers: {concurrency: 1}
+  failurePolicy:
+    type: Halt
+    maxFailures: 1
+
+  talosConfig:
+    secretRef:
+      name: talos-credentials
+      namespace: kangal-patch
