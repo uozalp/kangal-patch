@@ -29,6 +29,7 @@ import (
 	"github.com/uozalp/kangal-patch/internal/maintenance"
 	"github.com/uozalp/kangal-patch/internal/nodeutil"
 	"github.com/uozalp/kangal-patch/internal/patchutil"
+	"github.com/uozalp/kangal-patch/internal/promotion"
 	"github.com/uozalp/kangal-patch/internal/provisioner"
 	"github.com/uozalp/kangal-patch/internal/scheduling"
 	"github.com/uozalp/kangal-patch/internal/slack"
@@ -65,6 +66,8 @@ type PatchPlanReconciler struct {
 	TakeEtcdSnapshot snapshotTaker
 	// NewSnapshotStore overrides opening the snapshot bucket; tests inject a fake.
 	NewSnapshotStore func(context.Context, snapshotstore.S3Config) (snapshotstore.Store, error)
+	// NewPromotionStore overrides opening a promotion repository; tests inject a fake.
+	NewPromotionStore func(context.Context, promotion.Config) (promotion.Store, error)
 
 	prePulls      prePullTracker
 	etcdSnapshots etcdSnapshotTracker

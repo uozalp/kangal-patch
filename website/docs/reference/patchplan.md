@@ -72,6 +72,13 @@ because a kubelet must never run newer than the control plane it connects to.
 | `autoUpdate.minReleaseAge` | duration | Minimum age of a release before it is used | `0s` |
 | `autoUpdate.approval.slack.enabled` | bool | Require approval in Slack before a release is rolled out, see [Slack approval](../guides/slack-approval.md) | - |
 | `autoUpdate.approval.slack.expireAfter` | duration | How long a release may wait for a decision; omitted = never | - |
+| `autoUpdate.promotion.publish.stage` | string | Name of this cluster in the promotion chain, a DNS label such as `test`; becomes part of the record tag, see [Promotion gate](../guides/promotion.md) | - |
+| `autoUpdate.promotion.publish.oci` | string | OCI repository completed versions are recorded in, e.g. `ghcr.io/acme/kangal-promotions` | - |
+| `autoUpdate.promotion.publish.secretRef` | object | `kubernetes.io/dockerconfigjson` Secret in the operator namespace with push rights | operator's own credentials |
+| `autoUpdate.promotion.waitFor[].stage` | string | Upstream stage that must have completed a release first | - |
+| `autoUpdate.promotion.waitFor[].oci` | string | OCI repository the upstream stage publishes to | - |
+| `autoUpdate.promotion.waitFor[].soak` | duration | How long a version must have been completed upstream before it is used | `0s` |
+| `autoUpdate.promotion.waitFor[].secretRef` | object | `kubernetes.io/dockerconfigjson` Secret in the operator namespace with pull rights | operator's own credentials, else anonymous |
 
 
 ## Maintenance spec

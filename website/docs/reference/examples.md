@@ -15,6 +15,9 @@ Ready-to-apply manifests are in [config/samples](https://github.com/uozalp/kanga
 | [etcd-snapshot.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/etcd-snapshot.yaml) | etcd snapshot to S3 before the control plane, with its Secret |
 | [auto-update.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update.yaml) | Follow upstream Talos releases |
 | [auto-update-slack-approval.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update-slack-approval.yaml) | Auto-update with approval in Slack |
+| [auto-update-promotion-upstream.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update-promotion-upstream.yaml) | Auto-update that publishes completed versions (test cluster) |
+| [auto-update-promotion-downstream.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/auto-update-promotion-downstream.yaml) | Auto-update held back until an upstream stage completed the release (prod cluster) |
+| [promotion-secret-example.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/promotion-secret-example.yaml) | Registry credentials for the promotion gate |
 | [karpenter-upgrade.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/karpenter-upgrade.yaml) | Control plane in place, Karpenter workers replaced |
 | [karpenter-nodeclass.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/karpenter-nodeclass.yaml) | `EC2NodeClass` that selects the images Kangal publishes |
 | [karpenter-publish-first-image.yaml](https://github.com/uozalp/kangal-patch/blob/main/config/samples/karpenter-publish-first-image.yaml) | One-off Job publishing the first AMI |

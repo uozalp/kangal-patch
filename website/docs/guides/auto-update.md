@@ -43,3 +43,4 @@ spec:
   anonymously from the GitHub API.
 - `status.autoUpdate` shows the last check, the current, latest and pending (too young) versions,
   and the last created plan.
+- To hold a release back until another cluster has completed it, see the [Promotion gate](promotion.md).

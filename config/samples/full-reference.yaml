@@ -37,6 +37,15 @@ spec:
     #     slack:                 # requires the operator's Slack configuration, see config/slack
     #       enabled: true
     #       expireAfter: 72h     # optional; omitted = a pending approval never expires (expired = rejected)
+    #   promotion:               # see the promotion guide; publish and waitFor can be combined
+    #     publish:               # record completed versions in an OCI repository
+    #       stage: test
+    #       oci: ghcr.io/acme/kangal-promotions
+    #       secretRef: {name: kangal-promotions-push}   # dockerconfigjson Secret in the operator namespace
+    #     waitFor:               # hold a release back until every listed stage completed it
+    #       - stage: dev
+    #         oci: ghcr.io/acme/kangal-promotions
+    #         soak: 72h          # default 0s
 
   # ---------------------------------------------------------------------------
   # Node selection: the complete population of the plan. Groups only filter it.

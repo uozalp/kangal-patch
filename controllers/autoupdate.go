@@ -35,10 +35,24 @@ type releaseLister interface {
 	List(ctx context.Context) ([]release.Release, error)
 }
 
-// reconcileAutoUpdate handles an auto-update template. It never patches nodes: when a newer release
-// qualifies and no earlier child plan is still unfinished, it creates a child PatchPlan with
-// target.talosVersion set, which then runs through the normal flow.
+// reconcileAutoUpdate handles an auto-update template: it watches for releases and publishes the
+// completed ones. A failed publish only schedules a retry; it never holds back the release check.
 func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
+	result, err := r.watchReleases(ctx, patchPlan)
+	if err != nil {
+		return result, err
+	}
+	retryAfter, err := r.publishPromotions(ctx, patchPlan)
+	if retryAfter > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > retryAfter) {
+		result.RequeueAfter = retryAfter
+	}
+	return result, err
+}
+
+// watchReleases never patches nodes: when a newer release qualifies and no earlier child plan is
+// still unfinished, it creates a child PatchPlan with target.talosVersion set, which then runs
+// through the normal flow.
+func (r *PatchPlanReconciler) watchReleases(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	spec := patchPlan.Spec.Target.AutoUpdate
 
@@ -119,6 +133,10 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 
 	checkCtx, cancel := context.WithTimeout(ctx, autoUpdateCheckTimeout)
 	defer cancel()
+	promotionProblems := r.checkPromotionAccess(checkCtx, patchPlan)
+	if len(promotionProblems) > 0 && !slices.Equal(promotionProblems, promotionStateOf(patchPlan).Problems) {
+		r.promotionEvent(patchPlan, corev1.EventTypeWarning, "PromotionCheckFailed", "%s", strings.Join(promotionProblems, "; "))
+	}
 	nodes, versions, err := r.talosVersions(checkCtx, patchPlan)
 	if err == nil {
 		// Lagging nodes are caught up before a newer release is selected, as the lowest version drives that choice.
@@ -136,8 +154,9 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 	}
 	var current release.Version
 	var result release.Result
+	var overrideIgnored string
 	if err == nil {
-		current, result, err = r.checkForRelease(checkCtx, patchPlan, spec, versions)
+		current, result, overrideIgnored, err = r.checkForRelease(checkCtx, patchPlan, spec, versions)
 	}
 	if err != nil {
 		logger.Info("auto-update release check failed", "error", err.Error())
@@ -156,7 +175,7 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 		if childExists {
 			announce = nil
 		}
-		if err := r.announceRelease(ctx, patchPlan, announce, current); err != nil {
+		if err := r.announceRelease(ctx, patchPlan, announce, current, result.Evidence); err != nil {
 			logger.Info("Slack announcement failed", "error", err.Error())
 			statusErr := r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, "Slack announcement failed: "+err.Error(), nil)
 			return ctrl.Result{RequeueAfter: requeueSlackRetry}, statusErr
@@ -187,13 +206,17 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 		eligibleAt := result.Pending.PublishedAt.Add(spec.MinReleaseAge.Duration)
 		message = fmt.Sprintf("Talos %s is newer than %s but not eligible until %s (minReleaseAge %s)",
 			result.Pending.Version, current, eligibleAt.UTC().Format(time.RFC3339), spec.MinReleaseAge.Duration)
+	case len(result.Held) > 0:
+		message = strings.Join(heldBackLines(result.Held), "; ")
 	}
+	heldBack := heldBackLines(result.Held)
 
 	err = r.updateTemplateStatus(ctx, patchPlan, patchv1alpha1.PatchPhaseWatching, message, func(s *patchv1alpha1.AutoUpdateStatus) {
 		s.LastCheckTime = &metav1.Time{Time: time.Now()}
 		s.CurrentVersion = current.String()
 		s.LatestVersion = versionString(result.Latest)
 		s.PendingVersion = versionString(result.Pending)
+		setGateStatus(s, heldBack, overrideIgnored, promotionProblems)
 		if createdPlan != "" {
 			s.LastCreatedPlan = createdPlan
 		}
@@ -202,9 +225,8 @@ func (r *PatchPlanReconciler) reconcileAutoUpdate(ctx context.Context, patchPlan
 }
 
 // checkForRelease determines the lowest of the nodes' Talos versions and which release, if any,
-// should replace it.
-func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, spec *patchv1alpha1.AutoUpdateSpec, versions map[string]release.Version) (release.Version, release.Result, error) {
-	var current release.Version
+// should replace it. A non-empty overrideIgnored explains an override annotation that was not applied.
+func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *patchv1alpha1.PatchPlan, spec *patchv1alpha1.AutoUpdateSpec, versions map[string]release.Version) (current release.Version, result release.Result, overrideIgnored string, err error) {
 	first := true
 	for _, v := range versions {
 		if first || v.Compare(current) < 0 {
@@ -214,14 +236,34 @@ func (r *PatchPlanReconciler) checkForRelease(ctx context.Context, patchPlan *pa
 
 	releases, err := r.Releases.List(ctx)
 	if err != nil {
-		return release.Version{}, release.Result{}, err
+		return release.Version{}, release.Result{}, "", err
 	}
 
 	var exclude map[string]bool
 	if spec.SlackApprovalEnabled() && patchPlan.Status.AutoUpdate != nil {
 		exclude = slack.Excluded(patchPlan.Status.AutoUpdate.Approval)
 	}
-	return current, release.Select(releases, current, spec.Allow, spec.MinReleaseAge.Duration, time.Now(), exclude), nil
+	now := time.Now()
+	override, overrideIgnored := validOverride(patchPlan.Annotations[patchv1alpha1.AnnotationPromotionOverride], releases, current, spec.Allow)
+	gate := r.promotionGate(ctx, patchPlan, override, now)
+	return current, release.Select(releases, current, spec.Allow, spec.MinReleaseAge.Duration, now, exclude, gate), overrideIgnored, nil
+}
+
+// setGateStatus records the promotion gate outcome, creating the status only when there is something to report.
+func setGateStatus(s *patchv1alpha1.AutoUpdateStatus, heldBack []string, overrideIgnored string, problems []string) {
+	if s.Promotion == nil && len(heldBack) == 0 && overrideIgnored == "" && len(problems) == 0 {
+		return
+	}
+	p := promotionStatus(s)
+	p.HeldBack, p.OverrideIgnored, p.Problems = heldBack, overrideIgnored, problems
+}
+
+// promotionStateOf returns the recorded promotion status of plan, or the zero value without one.
+func promotionStateOf(plan *patchv1alpha1.PatchPlan) patchv1alpha1.PromotionStatus {
+	if st := plan.Status.AutoUpdate; st != nil && st.Promotion != nil {
+		return *st.Promotion
+	}
+	return patchv1alpha1.PromotionStatus{}
 }
 
 // talosVersions returns the nodes the template selects and the version the Talos API reports for each.
@@ -386,11 +428,22 @@ func (r *PatchPlanReconciler) createChildPlan(ctx context.Context, parent *patch
 		}
 	}
 
+	overridden := overrideNames(parent, version)
+	if overridden {
+		if child.Annotations == nil {
+			child.Annotations = map[string]string{}
+		}
+		child.Annotations[patchv1alpha1.AnnotationPromotionOverridden] = version
+	}
+
 	if err := r.Create(ctx, child); err != nil {
 		if errors.IsAlreadyExists(err) {
 			return child.Name, false, nil
 		}
 		return "", false, fmt.Errorf("failed to create PatchPlan %s: %w", child.Name, err)
+	}
+	if overridden {
+		r.promotionEvent(parent, corev1.EventTypeWarning, "PromotionOverridden", "Talos %s was rolled out with a promotion override", version)
 	}
 	return child.Name, true, nil
 }

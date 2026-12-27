@@ -92,7 +92,7 @@ func TestApprovalAnnounceDecideAndCreateChild(t *testing.T) {
 
 	// A failed post keeps the announcement in status and is retried without a new approval.
 	n.failNext = true
-	if err := r.announceRelease(ctx, plan, target, mustVersion(t, "v1.13.4")); err == nil {
+	if err := r.announceRelease(ctx, plan, target, mustVersion(t, "v1.13.4"), ""); err == nil {
 		t.Fatal("post failure not reported")
 	}
 	if _, err := r.syncApproval(ctx, plan, true); err != nil || n.posts != 1 {
@@ -104,7 +104,7 @@ func TestApprovalAnnounceDecideAndCreateChild(t *testing.T) {
 	}
 
 	// Announcing the same release again does not post twice.
-	if err := r.announceRelease(ctx, plan, target, mustVersion(t, "v1.13.4")); err != nil || n.posts != 1 {
+	if err := r.announceRelease(ctx, plan, target, mustVersion(t, "v1.13.4"), ""); err != nil || n.posts != 1 {
 		t.Fatalf("err=%v posts=%d", err, n.posts)
 	}
 
@@ -137,10 +137,10 @@ func TestApprovalSupersedeAndExpire(t *testing.T) {
 	r, n := approvalTestReconciler(t, plan)
 	current := mustVersion(t, "v1.13.0")
 
-	if err := r.announceRelease(ctx, plan, &release.Release{Version: mustVersion(t, "v1.13.4")}, current); err != nil {
+	if err := r.announceRelease(ctx, plan, &release.Release{Version: mustVersion(t, "v1.13.4")}, current, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.announceRelease(ctx, plan, &release.Release{Version: mustVersion(t, "v1.13.5")}, current); err != nil {
+	if err := r.announceRelease(ctx, plan, &release.Release{Version: mustVersion(t, "v1.13.5")}, current, ""); err != nil {
 		t.Fatal(err)
 	}
 	st := plan.Status.AutoUpdate.Approval

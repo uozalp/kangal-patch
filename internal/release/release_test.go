@@ -102,7 +102,7 @@ func Test_Select(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Select(releases(t), mustParse(t, tt.current), tt.allow, tt.minAge, now, tt.exclude)
+			got := Select(releases(t), mustParse(t, tt.current), tt.allow, tt.minAge, now, tt.exclude, nil)
 
 			check := func(label string, r *Release, want string) {
 				t.Helper()
@@ -119,6 +119,44 @@ func Test_Select(t *testing.T) {
 			check("pending", got.Pending, tt.wantPending)
 			check("latest", got.Latest, tt.wantLatest)
 		})
+	}
+}
+
+func Test_Select_gate(t *testing.T) {
+	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	releases := []Release{
+		{Version: mustParse(t, "v1.14.6"), PublishedAt: now.Add(-10 * 24 * time.Hour)},
+		{Version: mustParse(t, "v1.14.7"), PublishedAt: now.Add(-5 * 24 * time.Hour)},
+		{Version: mustParse(t, "v1.14.8"), PublishedAt: now.Add(-24 * time.Hour)},
+	}
+	// Only v1.14.6 and v1.14.8 are promoted; the upstream stage skipped v1.14.7.
+	promoted := map[string]bool{"v1.14.6": true, "v1.14.8": true}
+	var asked []string
+	gate := func(v Version) (string, string) {
+		asked = append(asked, v.String())
+		if promoted[v.String()] {
+			return "", "promoted"
+		}
+		return "not promoted", ""
+	}
+
+	got := Select(releases, mustParse(t, "v1.14.0"), AllowPatch, 0, now, nil, gate)
+	if got.Target == nil || got.Target.Version.String() != "v1.14.8" || got.Evidence != "promoted" || len(got.Held) != 0 {
+		t.Fatalf("got target=%v evidence=%q held=%v", got.Target, got.Evidence, got.Held)
+	}
+	if len(asked) != 1 {
+		t.Fatalf("gate asked about %v, want only the newest release", asked)
+	}
+
+	promoted["v1.14.8"] = false
+	got = Select(releases, mustParse(t, "v1.14.0"), AllowPatch, 0, now, nil, gate)
+	if got.Target == nil || got.Target.Version.String() != "v1.14.6" || len(got.Held) != 2 || got.Held["v1.14.8"] == "" {
+		t.Fatalf("falls back to the newest promoted: target=%v held=%v", got.Target, got.Held)
+	}
+
+	got = Select(releases, mustParse(t, "v1.14.6"), AllowPatch, 3*24*time.Hour, now, nil, func(Version) (string, string) { return "never", "" })
+	if got.Target != nil || got.Pending == nil || got.Pending.Version.String() != "v1.14.8" || got.Held["v1.14.7"] != "never" {
+		t.Fatalf("young releases stay pending, old ones held: target=%v pending=%v held=%v", got.Target, got.Pending, got.Held)
 	}
 }
 

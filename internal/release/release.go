@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	utilversion "k8s.io/apimachinery/pkg/util/version"
@@ -110,12 +111,23 @@ type Result struct {
 	Target *Release
 	// Pending is a newer allowed release that is still younger than minAge.
 	Pending *Release
+	// Held maps the versions old enough but refused by the gate, and newer than Target, to the reason.
+	Held map[string]string
+	// Evidence is what the gate reported for Target.
+	Evidence string
 }
 
-// Select picks the newest release that is newer than current, permitted by allow, and at least
-// minAge old at now. Versions (formatted by Version.String) in exclude are never chosen.
-func Select(releases []Release, current Version, allow string, minAge time.Duration, now time.Time, exclude map[string]bool) Result {
+// Gate is an extra condition a release must meet. It returns a non-empty held reason to refuse
+// the version, otherwise optional evidence for why it passed.
+type Gate func(Version) (held, evidence string)
+
+// Select picks the newest release that is newer than current, permitted by allow, at least minAge
+// old at now, and passed by gate (nil passes everything). Versions (formatted by Version.String) in
+// exclude are never chosen. The gate is asked newest first and only until a release passes, so a
+// gate that calls out is not asked about releases that would be superseded anyway.
+func Select(releases []Release, current Version, allow string, minAge time.Duration, now time.Time, exclude map[string]bool, gate Gate) Result {
 	var res Result
+	var eligible []*Release
 
 	for i := range releases {
 		r := &releases[i]
@@ -123,19 +135,32 @@ func Select(releases []Release, current Version, allow string, minAge time.Durat
 			res.Latest = r
 		}
 
-		if exclude[r.Version.String()] || !permitted(current, r.Version, allow) {
+		if exclude[r.Version.String()] || !Permitted(current, r.Version, allow) {
 			continue
 		}
 
 		if now.Sub(r.PublishedAt) >= minAge {
-			if res.Target == nil || r.Version.Compare(res.Target.Version) > 0 {
-				res.Target = r
-			}
-			continue
-		}
-		if res.Pending == nil || r.Version.Compare(res.Pending.Version) > 0 {
+			eligible = append(eligible, r)
+		} else if res.Pending == nil || r.Version.Compare(res.Pending.Version) > 0 {
 			res.Pending = r
 		}
+	}
+
+	slices.SortFunc(eligible, func(a, b *Release) int { return b.Version.Compare(a.Version) })
+	for _, r := range eligible {
+		var evidence string
+		if gate != nil {
+			var held string
+			if held, evidence = gate(r.Version); held != "" {
+				if res.Held == nil {
+					res.Held = map[string]string{}
+				}
+				res.Held[r.Version.String()] = held
+				continue
+			}
+		}
+		res.Target, res.Evidence = r, evidence
+		break
 	}
 
 	if res.Pending != nil && res.Target != nil && res.Pending.Version.Compare(res.Target.Version) <= 0 {
@@ -144,7 +169,8 @@ func Select(releases []Release, current Version, allow string, minAge time.Durat
 	return res
 }
 
-func permitted(current, candidate Version, allow string) bool {
+// Permitted reports whether allow lets current move to candidate.
+func Permitted(current, candidate Version, allow string) bool {
 	if candidate.Compare(current) <= 0 || candidate.Major() != current.Major() {
 		return false
 	}

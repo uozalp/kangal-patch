@@ -3115,6 +3115,91 @@ spec:
                           hot-fixed right after publication is never rolled out.
                         pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
                         type: string
+                      promotion:
+                        description: |-
+                          Promotion shares rollout results between clusters through an OCI registry, so a downstream
+                          cluster only takes releases an upstream cluster has completed.
+                        properties:
+                          publish:
+                            description: Publish records every version this plan rolls
+                              out to all nodes without failures.
+                            properties:
+                              oci:
+                                description: OCI is the repository records are pushed
+                                  to, for example ghcr.io/acme/kangal-promotions.
+                                minLength: 1
+                                type: string
+                              secretRef:
+                                description: |-
+                                  SecretRef references a kubernetes.io/dockerconfigjson Secret in the operator namespace with push
+                                  rights. If omitted, ambient credentials are used.
+                                properties:
+                                  name:
+                                    description: Name is the name of the secret
+                                    type: string
+                                  namespace:
+                                    description: Namespace is the namespace of the
+                                      secret
+                                    type: string
+                                required:
+                                - name
+                                type: object
+                              stage:
+                                description: Stage names this cluster in the chain,
+                                  for example "test". It becomes part of the tag.
+                                maxLength: 63
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                type: string
+                            required:
+                            - oci
+                            - stage
+                            type: object
+                          waitFor:
+                            description: WaitFor holds back a release until every
+                              listed stage has completed it.
+                            items:
+                              description: PromotionSource names an upstream stage
+                                a release must have completed.
+                              properties:
+                                oci:
+                                  description: OCI is the repository the upstream
+                                    cluster publishes to.
+                                  minLength: 1
+                                  type: string
+                                secretRef:
+                                  description: |-
+                                    SecretRef references a kubernetes.io/dockerconfigjson Secret in the operator namespace with pull
+                                    rights. If omitted, ambient credentials and anonymous access are used.
+                                  properties:
+                                    name:
+                                      description: Name is the name of the secret
+                                      type: string
+                                    namespace:
+                                      description: Namespace is the namespace of the
+                                        secret
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                soak:
+                                  default: 0s
+                                  description: Soak is how long a version must have
+                                    been completed upstream before it is used here.
+                                  pattern: ^([0-9]+(\.[0-9]+)?(s|m|h))+$
+                                  type: string
+                                stage:
+                                  description: Stage is the upstream stage, as set
+                                    in its publish.stage.
+                                  maxLength: 63
+                                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                                  type: string
+                              required:
+                              - oci
+                              - stage
+                              type: object
+                            maxItems: 8
+                            type: array
+                        type: object
                     required:
                     - enabled
                     type: object
@@ -3259,6 +3344,11 @@ spec:
                             description: PreviousVersion is the lowest Talos version
                               on the nodes when the release was announced.
                             type: string
+                          promotionNote:
+                            description: |-
+                              PromotionNote is the promotion gate evidence shown with the release, for example
+                              "completed in test 3 days ago", or that the gate was overridden.
+                            type: string
                           rejections:
                             items:
                               description: ApprovalVote is a decision of one Slack
@@ -3356,6 +3446,11 @@ spec:
                               description: PreviousVersion is the lowest Talos version
                                 on the nodes when the release was announced.
                               type: string
+                            promotionNote:
+                              description: |-
+                                PromotionNote is the promotion gate evidence shown with the release, for example
+                                "completed in test 3 days ago", or that the gate was overridden.
+                              type: string
                             rejections:
                               items:
                                 description: ApprovalVote is a decision of one Slack
@@ -3436,6 +3531,41 @@ spec:
                     description: PendingVersion is a newer release that is still younger
                       than minReleaseAge.
                     type: string
+                  promotion:
+                    description: Promotion is the state of the promotion gate.
+                    properties:
+                      heldBack:
+                        description: HeldBack explains why each newer release is not
+                          rolled out yet.
+                        items:
+                          type: string
+                        type: array
+                      overrideIgnored:
+                        description: OverrideIgnored explains an override annotation
+                          that did not name an eligible release.
+                        type: string
+                      problems:
+                        description: Problems lists the promotion repositories that
+                          could not be reached or refused the credentials.
+                        items:
+                          type: string
+                        type: array
+                      publishError:
+                        description: PublishError is the last error publishing a record;
+                          it is retried every 5 minutes.
+                        type: string
+                      publishFailedAt:
+                        description: PublishFailedAt is when the last publish attempt
+                          failed. It is empty while PublishError is.
+                        format: date-time
+                        type: string
+                      published:
+                        description: Published lists the versions recorded in the
+                          publish repository.
+                        items:
+                          type: string
+                        type: array
+                    type: object
                 type: object
               completedNodes:
                 default: 0
