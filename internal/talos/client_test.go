@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +25,38 @@ import (
 	"github.com/siderolabs/talos/pkg/machinery/config/configpatcher"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
+
+// fakeNode serves one fake Talos API service on a unix socket and returns a Client connected to it.
+func fakeNode(t *testing.T, desc *grpc.ServiceDesc, service any) *Client {
+	t.Helper()
+	// Not t.TempDir: its path can exceed the unix socket length limit.
+	dir, err := os.MkdirTemp("", "talos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "apid.sock")
+	lis, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	srv.RegisterService(desc, service)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	tc, err := client.New(context.Background(), client.WithUnixSocket(socket),
+		client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{client: tc}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
 
 func TestDecodePEM(t *testing.T) {
 	const pem = "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"
@@ -96,36 +129,27 @@ func TestKubernetesPatchesApplyToMachineConfig(t *testing.T) {
 	}
 }
 
-// fakeImages streams progress messages, then ends with end (io.EOF for success). With stall it
+// fakeImages streams progress messages, then ends with end (nil for success). With stall it
 // blocks after the progress messages until the call is cancelled.
 type fakeImages struct {
-	machineapi.ImageServiceClient
+	machineapi.UnimplementedImageServiceServer
 	progress int
 	stall    bool
 	end      error
 }
 
-func (f *fakeImages) Pull(ctx context.Context, _ *machineapi.ImageServicePullRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[machineapi.ImageServicePullResponse], error) {
-	return &fakePullStream{ctx: ctx, f: f}, nil
-}
-
-type fakePullStream struct {
-	grpc.ClientStream
-	ctx context.Context
-	f   *fakeImages
-}
-
-func (s *fakePullStream) Recv() (*machineapi.ImageServicePullResponse, error) {
-	if s.f.progress > 0 {
-		s.f.progress--
-		time.Sleep(5 * time.Millisecond)
-		return &machineapi.ImageServicePullResponse{}, nil
+func (f *fakeImages) Pull(_ *machineapi.ImageServicePullRequest, stream grpc.ServerStreamingServer[machineapi.ImageServicePullResponse]) error {
+	for range f.progress {
+		time.Sleep(50 * time.Millisecond)
+		if err := stream.Send(&machineapi.ImageServicePullResponse{}); err != nil {
+			return err
+		}
 	}
-	if s.f.stall {
-		<-s.ctx.Done()
-		return nil, status.FromContextError(s.ctx.Err()).Err()
+	if f.stall {
+		<-stream.Context().Done()
+		return stream.Context().Err()
 	}
-	return nil, s.f.end
+	return f.end
 }
 
 func TestPullImage(t *testing.T) {
@@ -136,15 +160,15 @@ func TestPullImage(t *testing.T) {
 		target  error
 	}{
 		// Progress arrives more often than the stall window, so a long pull keeps going.
-		{"progressing pull completes", &fakeImages{progress: 10, end: io.EOF}, "", nil},
-		{"no progress aborts", &fakeImages{progress: 2, stall: true}, "no pull progress for 20ms", nil},
+		{"progressing pull completes", &fakeImages{progress: 10}, "", nil},
+		{"no progress aborts", &fakeImages{progress: 2, stall: true}, "no pull progress for 250ms", nil},
 		{"old Talos", &fakeImages{end: status.Error(codes.Unimplemented, "unknown service")}, "", ErrImageAPIUnsupported},
 		{"registry error", &fakeImages{end: status.Error(codes.NotFound, "manifest unknown")}, "manifest unknown", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &Client{client: &client.Client{ImageClient: tt.images}}
-			err := c.PullImage(context.Background(), "10.0.0.1", "ghcr.io/siderolabs/installer:v1.13.0", 20*time.Millisecond)
+			c := fakeNode(t, &machineapi.ImageService_ServiceDesc, tt.images)
+			err := c.PullImage(context.Background(), "10.0.0.1", "ghcr.io/siderolabs/installer:v1.13.0", 250*time.Millisecond)
 			switch {
 			case tt.target != nil:
 				if !errors.Is(err, tt.target) {
@@ -192,14 +216,14 @@ func TestClientCertExpiry(t *testing.T) {
 }
 
 type fakeMachine struct {
-	machineapi.MachineServiceClient
+	machineapi.UnimplementedMachineServiceServer
 	err error
 	req *machineapi.ApplyConfigurationRequest
 }
 
-func (f *fakeMachine) ApplyConfiguration(_ context.Context, req *machineapi.ApplyConfigurationRequest, _ ...grpc.CallOption) (*machineapi.ApplyConfigurationResponse, error) {
+func (f *fakeMachine) ApplyConfiguration(_ context.Context, req *machineapi.ApplyConfigurationRequest) (*machineapi.ApplyConfigurationResponse, error) {
 	f.req = req
-	return nil, f.err
+	return &machineapi.ApplyConfigurationResponse{}, f.err
 }
 
 func TestCheckAdminRole(t *testing.T) {
@@ -214,7 +238,7 @@ func TestCheckAdminRole(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeMachine{err: tc.err}
-			c := &Client{client: &client.Client{MachineClient: f}}
+			c := fakeNode(t, &machineapi.MachineService_ServiceDesc, f)
 			err := c.CheckAdminRole(context.Background(), "10.0.0.1")
 			if PermissionDenied(err) != tc.denied || (err != nil) != tc.denied {
 				t.Fatalf("err = %v, want denied=%v", err, tc.denied)
@@ -270,29 +294,18 @@ func TestEtcdMembersProblem(t *testing.T) {
 }
 
 type fakeSnapshotMachine struct {
-	machineapi.MachineServiceClient
+	machineapi.UnimplementedMachineServiceServer
 	chunks [][]byte
 	end    error
 }
 
-func (f *fakeSnapshotMachine) EtcdSnapshot(context.Context, *machineapi.EtcdSnapshotRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[common.Data], error) {
-	return &fakeSnapshotStream{f: f}, nil
-}
-
-type fakeSnapshotStream struct {
-	grpc.ClientStream
-	f *fakeSnapshotMachine
-}
-
-func (s *fakeSnapshotStream) CloseSend() error { return nil }
-
-func (s *fakeSnapshotStream) Recv() (*common.Data, error) {
-	if len(s.f.chunks) == 0 {
-		return nil, s.f.end
+func (f *fakeSnapshotMachine) EtcdSnapshot(_ *machineapi.EtcdSnapshotRequest, stream grpc.ServerStreamingServer[common.Data]) error {
+	for _, chunk := range f.chunks {
+		if err := stream.Send(&common.Data{Bytes: chunk}); err != nil {
+			return err
+		}
 	}
-	chunk := s.f.chunks[0]
-	s.f.chunks = s.f.chunks[1:]
-	return &common.Data{Bytes: chunk}, nil
+	return f.end
 }
 
 func TestEtcdSnapshot(t *testing.T) {
@@ -300,11 +313,11 @@ func TestEtcdSnapshot(t *testing.T) {
 		end     error
 		wantErr string
 	}{
-		"complete stream":  {io.EOF, ""},
+		"complete stream":  {nil, ""},
 		"mid-stream error": {status.Error(codes.Unavailable, "etcd went away"), "etcd went away"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &Client{client: &client.Client{MachineClient: &fakeSnapshotMachine{chunks: [][]byte{[]byte("ab"), []byte("cd")}, end: tc.end}}}
+			c := fakeNode(t, &machineapi.MachineService_ServiceDesc, &fakeSnapshotMachine{chunks: [][]byte{[]byte("ab"), []byte("cd")}, end: tc.end})
 			r, err := c.EtcdSnapshot(context.Background(), "10.0.0.1")
 			if err != nil {
 				t.Fatal(err)

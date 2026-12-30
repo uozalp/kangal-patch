@@ -155,7 +155,7 @@ func (c *Client) GetSchematicID(ctx context.Context, nodeName string) (string, e
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
-	items, err := c.client.COSI.List(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.ExtensionStatusType, "", resource.VersionUndefined))
+	items, err := c.client.State().List(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.ExtensionStatusType, "", resource.VersionUndefined))
 	if err != nil {
 		return "", fmt.Errorf("failed to list extensions on node %s: %w", nodeName, err)
 	}
@@ -227,7 +227,7 @@ func (c *Client) patchMachineConfig(ctx context.Context, nodeName, patch string)
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
-	res, err := c.client.COSI.Get(ctx, resource.NewMetadata(configres.NamespaceName, configres.MachineConfigType, configres.ActiveID, resource.VersionUndefined))
+	res, err := c.client.State().Get(ctx, resource.NewMetadata(configres.NamespaceName, configres.MachineConfigType, configres.ActiveID, resource.VersionUndefined))
 	if err != nil {
 		return fmt.Errorf("failed to get machine config from node %s: %w", nodeName, err)
 	}
@@ -272,7 +272,7 @@ func (c *Client) MachineUnready(ctx context.Context, nodeName string) (string, e
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
-	res, err := c.client.COSI.Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.MachineStatusType, runtimeres.MachineStatusID, resource.VersionUndefined))
+	res, err := c.client.State().Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.MachineStatusType, runtimeres.MachineStatusID, resource.VersionUndefined))
 	if err != nil {
 		return "", fmt.Errorf("failed to get machine status from node %s: %w", nodeName, err)
 	}
@@ -371,7 +371,7 @@ func (c *Client) PullImage(ctx context.Context, nodeName, image string, stall ti
 	timer := time.AfterFunc(stall, func() { cancel(stalled) })
 	defer timer.Stop()
 
-	stream, err := c.client.ImageClient.Pull(ctx, &machineapi.ImageServicePullRequest{
+	stream, err := c.client.ImageService().Pull(ctx, &machineapi.ImageServicePullRequest{
 		Containerd: &common.ContainerdInstance{Driver: common.ContainerDriver_CONTAINERD, Namespace: common.ContainerdNamespace_NS_SYSTEM},
 		ImageRef:   image,
 	})
