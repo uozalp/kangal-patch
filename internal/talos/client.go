@@ -180,7 +180,7 @@ func (c *Client) GetInstaller(ctx context.Context, nodeName string) (string, boo
 	ctx, cancel := nodeCtx(ctx, nodeName)
 	defer cancel()
 
-	res, err := c.client.COSI.Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.PlatformMetadataType, runtimeres.PlatformMetadataID, resource.VersionUndefined))
+	res, err := c.client.State().Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.PlatformMetadataType, runtimeres.PlatformMetadataID, resource.VersionUndefined))
 	if err != nil {
 		return "", false, fmt.Errorf("failed to get platform of node %s: %w", nodeName, err)
 	}
@@ -189,7 +189,7 @@ func (c *Client) GetInstaller(ctx context.Context, nodeName string) (string, boo
 		return "", false, fmt.Errorf("unexpected resource type for platform on node %s", nodeName)
 	}
 
-	res, err = c.client.COSI.Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.SecurityStateType, runtimeres.SecurityStateID, resource.VersionUndefined))
+	res, err = c.client.State().Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.SecurityStateType, runtimeres.SecurityStateID, resource.VersionUndefined))
 	if err != nil {
 		return "", false, fmt.Errorf("failed to get security state of node %s: %w", nodeName, err)
 	}
