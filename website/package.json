@@ -16,13 +16,14 @@
     "react-dom": "^19.0.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19.0"
   },
   "overrides": {
     "websocket-driver": "^0.8.3",
     "tinypool": "^2.1.2",
     "serialize-javascript": "^7.1.5",
     "css-what": "^8.1.0",
-    "uuid": "^14.0.3"
+    "uuid": "^14.0.3",
+    "parse5": "^8.1.1"
   }
 }
