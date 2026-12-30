@@ -5,6 +5,8 @@ updates:
     schedule:
       interval: "weekly"
     groups:
+      aws:
+        patterns: ["github.com/aws/*"]
       kubernetes:
         patterns: ["k8s.io/*", "sigs.k8s.io/*"]
       talos:
