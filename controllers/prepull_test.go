@@ -27,7 +27,7 @@ func (f *fakePuller) pull(_ context.Context, plan *patchv1alpha1.PatchPlan, node
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, node.Name)
-	return "ghcr.io/siderolabs/installer:" + plan.Spec.Target.TalosVersion, "", f.err
+	return "factory.talos.dev/metal-installer/abc:" + plan.Spec.Target.TalosVersion, "", f.err
 }
 
 func (f *fakePuller) pulled() []string {

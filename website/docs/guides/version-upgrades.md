@@ -23,7 +23,6 @@ spec:
   target:
     talosVersion: v1.13.10
     source: factory
-    installer: nocloud
   groups:
     workers: {concurrency: 1}
   talosConfig:

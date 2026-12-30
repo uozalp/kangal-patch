@@ -10,11 +10,9 @@ spec:
       allow: patch          # patch | minor
       checkInterval: 30m
       minReleaseAge: 72h    # wait 3 days after a release before using it
-    # Copied to every child plan; must match how your nodes were installed.
-    # Without schematicID each node keeps the schematic it currently runs.
+    # Copied to every child plan. Without schematicID, installer and secureBoot each node
+    # keeps the schematic, platform and secure boot state it currently runs.
     source: factory
-    installer: nocloud
-    secureBoot: true
 
   # Everything below is copied to the child plans
   nodeSelector:

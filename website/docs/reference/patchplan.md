@@ -61,10 +61,10 @@ because a kubelet must never run newer than the control plane it connects to.
 |-------|------|-------------|---------|
 | `talosVersion` | string | Upgrades Talos OS, e.g. `v1.14.8`. Omit to leave Talos untouched | - |
 | `kubernetesVersion` | string | Upgrades Kubernetes components, e.g. `v1.32.4`; can be combined with `talosVersion`. Patches the kubelet, on control plane nodes the kube-apiserver, controller-manager and scheduler static pods, and the cluster-wide kube-proxy DaemonSet. No drain or reboot required | - |
-| `source` | string | How the Talos installer image is resolved: `factory` (recommended; required from Talos 1.14) or `ghcr` (legacy, Talos < 1.14). See [Talos installer source](../getting-started/first-plan.md#talos-installer-source) | `ghcr` |
-| `installer` | string | Installer type, e.g. `aws`, `nocloud`. Required when `source=factory` | - |
+| `source` | string | How the Talos installer image is resolved: `factory` (required from Talos 1.14) or `ghcr` (legacy, Talos < 1.14). See [Talos installer source](../getting-started/first-plan.md#talos-installer-source) | `factory` |
+| `installer` | string | Installer type, e.g. `aws`, `nocloud`. Only applies with `source=factory` | each node's platform |
 | `schematicID` | string | Talos Factory schematic ID. If omitted with `source=factory`, each node's running schematic is kept; if set, it becomes the target schematic | - |
-| `secureBoot` | bool | Use the secure boot installer. Only applies with `source=factory` | `false` |
+| `secureBoot` | bool | Use the secure boot installer. Only applies with `source=factory` | as each node booted |
 | `allowTalosDowngrade` | bool | Allow `talosVersion` to be older than a node's running version (rollback). Without it such a plan fails preflight. Not allowed on auto-update templates. Kubernetes downgrades are never allowed | `false` |
 | `autoUpdate.enabled` | bool | Make the plan a `Watching` template that creates child plans instead of patching nodes, see [Auto-update](../guides/auto-update.md) | - |
 | `autoUpdate.allow` | string | Largest automatic change: `patch` or `minor` | `patch` |

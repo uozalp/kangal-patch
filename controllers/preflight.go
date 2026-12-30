@@ -86,6 +86,8 @@ type nodeProbe struct {
 	version           string
 	kubernetesVersion string
 	schematicID       string
+	// target is the plan's target with this node's installer and secure boot filled in.
+	target patchv1alpha1.TargetSpec
 }
 
 // ensurePreflight runs the pre-flight checks once, before the first PatchJob of the plan is created,
@@ -427,8 +429,6 @@ func (r *PatchPlanReconciler) checkTalosNodes(ctx context.Context, patchPlan *pa
 	}
 
 	target := patchPlan.Spec.Target
-	needSchematic := target.TalosVersion != "" && target.Source == "factory"
-
 	type outcome struct {
 		probe nodeProbe
 		err   error
@@ -441,7 +441,7 @@ func (r *PatchPlanReconciler) checkTalosNodes(ctx context.Context, patchPlan *pa
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			probe, err := probeNode(ctx, talosClient, &targetNodes[i], needSchematic)
+			probe, err := probeNode(ctx, talosClient, &targetNodes[i], target)
 			outcomes[i] = outcome{probe: probe, err: err}
 		})
 	}
@@ -517,7 +517,7 @@ func (r *PatchPlanReconciler) warnTalosCredentials(ctx context.Context, patchPla
 	}
 }
 
-func probeNode(ctx context.Context, talosClient *talos.Client, node *corev1.Node, needSchematic bool) (nodeProbe, error) {
+func probeNode(ctx context.Context, talosClient *talos.Client, node *corev1.Node, target patchv1alpha1.TargetSpec) (nodeProbe, error) {
 	addr, err := nodeutil.GetNodeInternalIP(node)
 	if err != nil {
 		return nodeProbe{}, err
@@ -530,10 +530,15 @@ func probeNode(ctx context.Context, talosClient *talos.Client, node *corev1.Node
 	if probe.version, err = talosClient.GetVersion(ctx, addr); err != nil {
 		return nodeProbe{}, err
 	}
-	if needSchematic {
+	if target.TalosVersion != "" && target.UsesFactory() {
 		if probe.schematicID, err = talosClient.GetSchematicID(ctx, addr); err != nil {
 			return nodeProbe{}, err
 		}
+		if probe.target, err = withNodeInstaller(ctx, talosClient, addr, target); err != nil {
+			return nodeProbe{}, err
+		}
+	} else {
+		probe.target = target
 	}
 	return probe, nil
 }
@@ -640,7 +645,7 @@ func checkTalosImages(ctx context.Context, target patchv1alpha1.TargetSpec, prob
 		if !needsTalosUpgrade(target, p.version, p.schematicID) {
 			continue
 		}
-		image, err := patchutil.BuildInstallerImage(target, p.schematicID)
+		image, err := patchutil.BuildInstallerImage(p.target, p.schematicID)
 		if err != nil {
 			res.fail(reasonInvalidTarget, "node %s: %v", p.node, err)
 			invalid = true

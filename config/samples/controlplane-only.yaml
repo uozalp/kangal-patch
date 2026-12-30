@@ -7,9 +7,7 @@ spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: nocloud
     schematicID: 95d432d6bb450a67e801a6ae77c96a67e38820b62ba4159ae7e997e1695207f7
-    secureBoot: true
 
   # Only patch control plane nodes: workers is not listed, so worker nodes are left untouched
   strategy:

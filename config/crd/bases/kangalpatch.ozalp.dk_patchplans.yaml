@@ -3206,7 +3206,7 @@ spec:
                   installer:
                     description: |-
                       Installer specifies the installer type (e.g., "aws", "azure", "nocloud")
-                      Required when source=factory
+                      When source=factory and this is omitted, each node's own platform is used.
                     pattern: ^[a-z0-9-]+$
                     type: string
                   kubernetesVersion:
@@ -3224,15 +3224,14 @@ spec:
                     pattern: ^[a-f0-9]{64}$
                     type: string
                   secureBoot:
-                    default: false
                     description: |-
                       SecureBoot enables secure boot for the installer image
-                      Only applicable when source=factory
+                      Only applicable when source=factory. When omitted, each node keeps the secure boot state it booted with.
                     type: boolean
                   source:
-                    default: ghcr
-                    description: 'Source specifies the image source: "factory" or
-                      "ghcr"'
+                    default: factory
+                    description: 'Source specifies the image source: "factory" (default)
+                      or "ghcr" (legacy, Talos < 1.14)'
                     enum:
                     - factory
                     - ghcr

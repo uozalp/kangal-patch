@@ -564,7 +564,6 @@ spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: nocloud
 
   # Control plane first, then workers (this is the default order)
   strategy:
@@ -600,7 +599,7 @@ spec:
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="bash">kubectl apply -f patchplan.yaml</code></pre>
         </div>
-        <p class="footnote"><code>source: factory</code> resolves the installer from Talos Image Factory and is required from Talos 1.14. Without a <code>schematicID</code>, each node keeps the schematic it runs today, so system extensions and kernel arguments survive the upgrade.</p>
+        <p class="footnote"><code>source: factory</code> (the default) resolves the installer from Talos Image Factory and is required from Talos 1.14. Without a <code>schematicID</code>, each node keeps the schematic it runs today, so system extensions and kernel arguments survive the upgrade.</p>
       </li>
       <li>
         <h3>Monitor progress</h3>
@@ -697,8 +696,7 @@ $ kubectl get patchjob</code></pre>
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="yaml">spec:
   target:
-    source: factory       # required once releases reach Talos 1.14
-    installer: nocloud
+    source: factory       # the default; required once releases reach Talos 1.14
     autoUpdate:
       enabled: true
       allow: patch          # patch (default) | minor
@@ -719,7 +717,6 @@ $ kubectl get patchjob</code></pre>
 spec:
   target:
     source: factory
-    installer: nocloud
     autoUpdate:
       enabled: true
       minReleaseAge: 72h
@@ -748,16 +745,16 @@ helm upgrade kangal-patch oci://ghcr.io/uozalp/helm/kangal-patch --reuse-values 
       </div>
 
       <div role="tabpanel">
-        <p class="tab-note">Set <code>schematicID</code> to change the extensions and customization of the Talos image on every node. Add <code>secureBoot</code> to use the secure boot installer.</p>
+        <p class="tab-note">Set <code>schematicID</code> to change the extensions and customization of the Talos image on every node. <code>installer</code> and <code>secureBoot</code> are detected per node; set them only to override.</p>
         <div class="code has-copy">
           <button class="copy" type="button" aria-label="Copy code">Copy</button>
 <pre><code data-lang="yaml">spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: aws
+    installer: aws                    # optional; overrides each node's platform
     schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
-    secureBoot: true                  # adds the -secureboot suffix
+    secureBoot: true                  # optional; adds the -secureboot suffix
   groups:
     workers:
       concurrency: 2

@@ -375,8 +375,9 @@ func (r *PatchPlanReconciler) checkProvisioners(ctx context.Context, patchPlan *
 		res.fail(reasonProvisioner, "%s groups need the image publisher; enable imagePublisher.aws and set its clusterName", key)
 	}
 	t := spec.Target
-	if t.Source != "factory" || t.Installer != "aws" || t.SecureBoot || t.KubernetesVersion != "" {
-		res.fail(reasonProvisioner, "%s groups need target.source factory and installer aws, without secureBoot or kubernetesVersion", key)
+	// An omitted installer is fine: the nodes are checked to be AWS instances below.
+	if !t.UsesFactory() || (t.Installer != "" && t.Installer != "aws") || ptr.Deref(t.SecureBoot, false) || t.KubernetesVersion != "" {
+		res.fail(reasonProvisioner, "%s groups need target.source factory and, if set, installer aws, without secureBoot or kubernetesVersion", key)
 	}
 	var notAWS []string
 	schematics := map[string]bool{}

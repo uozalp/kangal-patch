@@ -71,7 +71,7 @@ Mark a group with `provisioner.karpenter` (full example:
 
 ```yaml
 spec:
-  target: {talosVersion: v1.14.8, source: factory, installer: aws}
+  target: {talosVersion: v1.14.8}
   groups:
     controlPlane: {concurrency: 1}        # in place
     pool-a:
@@ -110,11 +110,11 @@ kubectl label node -l kangalpatch.ozalp.dk/held-by=<owner> kangalpatch.ozalp.dk/
 ```
 
 Preflight fails when a Karpenter group exists and the publisher is not enabled, `target` is not
-`source: factory` with `installer: aws` or sets `secureBoot` or `kubernetesVersion`, a node is not
-an AWS instance, the nodes run different schematics and `target.schematicID` is omitted (one image
-is published per plan), a node of a Karpenter group has no `karpenter.sh/nodepool` label or a node
-of an in-place group has one, or another node shares an `EC2NodeClass` with the Karpenter groups
-without being in one (publishing would replace it uncontrolled).
+`source: factory`, sets an `installer` other than `aws`, `secureBoot: true` or `kubernetesVersion`,
+a node is not an AWS instance, the nodes run different schematics and `target.schematicID` is omitted
+(one image is published per plan), a node of a Karpenter group has no `karpenter.sh/nodepool` label
+or a node of an in-place group has one, or another node shares an `EC2NodeClass` with the Karpenter
+groups without being in one (publishing would replace it uncontrolled).
 
 Not supported: changing the Kubernetes version of replaced nodes, official Sidero AMIs, other
 regions or clouds, and deleting old AMIs.

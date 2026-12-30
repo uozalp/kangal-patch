@@ -248,7 +248,7 @@ func TestReleaseHoldsOnCompletionOnlyTouchesOwnedNodes(t *testing.T) {
 
 func TestCheckProvisionersDetectsTheSchematicAndRejectsUnsupportedTargets(t *testing.T) {
 	spec := patchv1alpha1.PatchPlanSpec{
-		Target:   patchv1alpha1.TargetSpec{TalosVersion: "v1.12.3", Source: "factory", Installer: "aws"},
+		Target:   patchv1alpha1.TargetSpec{TalosVersion: "v1.12.3", Source: "factory"},
 		Groups:   map[string]patchv1alpha1.GroupSpec{"k": karpenterGroup},
 		Strategy: patchv1alpha1.StrategySpec{Order: []string{"k"}},
 	}
