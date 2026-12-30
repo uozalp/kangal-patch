@@ -19,7 +19,6 @@ spec:
             secretRef:
               name: kangal-promotions-pull   # optional; omit for a public repository
     source: factory
-    installer: nocloud
 
   nodeSelector:
     matchLabels:

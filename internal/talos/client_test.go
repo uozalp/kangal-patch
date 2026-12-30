@@ -168,7 +168,7 @@ func TestPullImage(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := fakeNode(t, &machineapi.ImageService_ServiceDesc, tt.images)
-			err := c.PullImage(context.Background(), "10.0.0.1", "ghcr.io/siderolabs/installer:v1.13.0", 250*time.Millisecond)
+			err := c.PullImage(context.Background(), "10.0.0.1", "factory.talos.dev/metal-installer/abc:v1.13.0", 250*time.Millisecond)
 			switch {
 			case tt.target != nil:
 				if !errors.Is(err, tt.target) {

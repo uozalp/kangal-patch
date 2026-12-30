@@ -174,6 +174,33 @@ func (c *Client) GetSchematicID(ctx context.Context, nodeName string) (string, e
 	return "", nil
 }
 
+// GetInstaller returns the platform the node runs on and whether it booted with secure boot,
+// which together name its installer image.
+func (c *Client) GetInstaller(ctx context.Context, nodeName string) (string, bool, error) {
+	ctx, cancel := nodeCtx(ctx, nodeName)
+	defer cancel()
+
+	res, err := c.client.State().Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.PlatformMetadataType, runtimeres.PlatformMetadataID, resource.VersionUndefined))
+	if err != nil {
+		return "", false, fmt.Errorf("failed to get platform of node %s: %w", nodeName, err)
+	}
+	platform, ok := res.(*runtimeres.PlatformMetadata)
+	if !ok {
+		return "", false, fmt.Errorf("unexpected resource type for platform on node %s", nodeName)
+	}
+
+	res, err = c.client.State().Get(ctx, resource.NewMetadata(runtimeres.NamespaceName, runtimeres.SecurityStateType, runtimeres.SecurityStateID, resource.VersionUndefined))
+	if err != nil {
+		return "", false, fmt.Errorf("failed to get security state of node %s: %w", nodeName, err)
+	}
+	security, ok := res.(*runtimeres.SecurityState)
+	if !ok {
+		return "", false, fmt.Errorf("unexpected resource type for security state on node %s", nodeName)
+	}
+
+	return platform.TypedSpec().Platform, security.TypedSpec().SecureBoot, nil
+}
+
 // Upgrade initiates an OS upgrade on a node
 func (c *Client) Upgrade(ctx context.Context, nodeName, image string) error {
 	ctx, cancel := nodeCtx(ctx, nodeName)

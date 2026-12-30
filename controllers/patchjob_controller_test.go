@@ -65,6 +65,9 @@ func (f *fakeTalos) GetVersion(context.Context, string) (string, error) { return
 func (f *fakeTalos) GetSchematicID(context.Context, string) (string, error) {
 	return f.schematic, nil
 }
+func (f *fakeTalos) GetInstaller(context.Context, string) (string, bool, error) {
+	return "nocloud", true, nil
+}
 func (f *fakeTalos) Upgrade(_ context.Context, _, image string) error {
 	f.upgradeImages = append(f.upgradeImages, image)
 	return f.upgradeErr
@@ -127,7 +130,7 @@ func newJobHarness(t *testing.T, talosVersion string, extra ...client.Object) *j
 		}).
 		WithObjects(append([]client.Object{node, plan, job, creds}, extra...)...).Build()
 
-	ft := &fakeTalos{version: talosVersion}
+	ft := &fakeTalos{version: talosVersion, schematic: "abc"}
 	return &jobHarness{t: t, r: &PatchJobReconciler{
 		Client: c, APIReader: c, Scheme: s, Namespace: "ns", HookNamespaces: []string{testNamespace},
 		NewTalosClient: func(*talos.Config) (talosAPI, error) { return ft, nil },
@@ -180,6 +183,18 @@ func (h *jobHarness) wantPhase(got, want patchv1alpha1.PatchJobPhase) {
 
 var managedBy = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "rs", APIVersion: "apps/v1", UID: "u", Controller: ptr.To(true)}}
 
+func TestWithNodeInstallerKeepsExplicitValues(t *testing.T) {
+	in := patchv1alpha1.TargetSpec{Installer: "metal", SecureBoot: ptr.To(false)}
+	got, err := withNodeInstaller(context.Background(), &fakeTalos{}, "10.0.0.1", in)
+	if err != nil || got.Installer != "metal" || *got.SecureBoot {
+		t.Fatalf("got %+v, %v, want the explicit installer without secure boot", got, err)
+	}
+	in.SecureBoot = nil
+	if got, _ := withNodeInstaller(context.Background(), &fakeTalos{}, "10.0.0.1", in); got.Installer != "metal" || !*got.SecureBoot {
+		t.Fatalf("got %+v, want only secure boot detected", got)
+	}
+}
+
 func TestPatchJobWalksPendingToCompleted(t *testing.T) {
 	workload := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", OwnerReferences: managedBy},
@@ -201,7 +216,7 @@ func TestPatchJobWalksPendingToCompleted(t *testing.T) {
 	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseUpgrading)
 
 	h.wantPhase(h.step(), patchv1alpha1.PatchJobPhaseRebooting)
-	if want := []string{"ghcr.io/siderolabs/installer:v1.11.0"}; !slices.Equal(h.talos.upgradeImages, want) {
+	if want := []string{"factory.talos.dev/nocloud-installer-secureboot/abc:v1.11.0"}; !slices.Equal(h.talos.upgradeImages, want) {
 		t.Fatalf("upgrade images = %v, want %v", h.talos.upgradeImages, want)
 	}
 	if got := h.job().Status.PreUpgradeBootID; got != "boot-1" {

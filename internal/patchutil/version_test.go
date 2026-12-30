@@ -3,6 +3,8 @@ package patchutil
 import (
 	"testing"
 
+	"k8s.io/utils/ptr"
+
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 )
 
@@ -15,10 +17,10 @@ func TestBuildInstallerImage(t *testing.T) {
 		wantErr   bool
 	}{
 		{"ghcr explicit", patchv1alpha1.TargetSpec{Source: "ghcr", TalosVersion: "v1.11.0"}, "", "ghcr.io/siderolabs/installer:v1.11.0", false},
-		{"source defaults to ghcr", patchv1alpha1.TargetSpec{TalosVersion: "v1.11.0"}, "", "ghcr.io/siderolabs/installer:v1.11.0", false},
+		{"source defaults to factory", patchv1alpha1.TargetSpec{Installer: "metal", TalosVersion: "v1.11.0"}, "node", "factory.talos.dev/metal-installer/node:v1.11.0", false},
 		{"factory with target schematic", patchv1alpha1.TargetSpec{Source: "factory", Installer: "metal", SchematicID: "abc", TalosVersion: "v1.11.0"}, "node", "factory.talos.dev/metal-installer/abc:v1.11.0", false},
 		{"factory falls back to node schematic", patchv1alpha1.TargetSpec{Source: "factory", Installer: "metal", TalosVersion: "v1.11.0"}, "node", "factory.talos.dev/metal-installer/node:v1.11.0", false},
-		{"factory secureboot", patchv1alpha1.TargetSpec{Source: "factory", Installer: "metal", SchematicID: "abc", SecureBoot: true, TalosVersion: "v1.11.0"}, "", "factory.talos.dev/metal-installer-secureboot/abc:v1.11.0", false},
+		{"factory secureboot", patchv1alpha1.TargetSpec{Source: "factory", Installer: "metal", SchematicID: "abc", SecureBoot: ptr.To(true), TalosVersion: "v1.11.0"}, "", "factory.talos.dev/metal-installer-secureboot/abc:v1.11.0", false},
 		{"factory missing schematic", patchv1alpha1.TargetSpec{Source: "factory", Installer: "metal", TalosVersion: "v1.11.0"}, "", "", true},
 		{"factory missing installer", patchv1alpha1.TargetSpec{Source: "factory", SchematicID: "abc", TalosVersion: "v1.11.0"}, "", "", true},
 	}

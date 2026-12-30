@@ -289,7 +289,7 @@ func (r *PatchPlanReconciler) talosVersions(ctx context.Context, patchPlan *patc
 
 	versions := make(map[string]release.Version, len(targetNodes))
 	for i := range targetNodes {
-		probe, err := probeNode(ctx, talosClient, &targetNodes[i], false)
+		probe, err := probeNode(ctx, talosClient, &targetNodes[i], patchv1alpha1.TargetSpec{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("node %s is not reachable via the Talos API: %w", targetNodes[i].Name, err)
 		}

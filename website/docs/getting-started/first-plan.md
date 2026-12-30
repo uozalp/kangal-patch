@@ -11,7 +11,6 @@ spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: nocloud
 
   # Control plane first, then workers (this is the default order)
   strategy:
@@ -54,19 +53,33 @@ kubectl apply -f patchplan.yaml
 
 | `source` | Installer image | Use for |
 |----------|-----------------|---------|
-| `factory` | `factory.talos.dev/{installer}-installer[-secureboot]/{schematicID}:{talosVersion}` | Recommended. Required for Talos 1.14 and later. Supports schematics and secure boot |
-| `ghcr` (default) | `ghcr.io/siderolabs/installer:{talosVersion}` | Legacy: Talos releases before 1.14 that do not need a custom schematic |
+| `factory` (default) | `factory.talos.dev/{installer}-installer[-secureboot]/{schematicID}:{talosVersion}` | All plans. Required for Talos 1.14 and later. Supports schematics and secure boot |
+| `ghcr` | `ghcr.io/siderolabs/installer:{talosVersion}` | Legacy: Talos releases before 1.14 that do not need a custom schematic |
 
 :::note
 
 Since Talos 1.14.0 the default installer image is served by Image Factory and
 `ghcr.io/siderolabs/installer` is no longer published with releases. `ghcr` is retained for older
-Talos versions; for Talos 1.14 and later set `source: factory`. The preflight registry check fails
-a plan whose installer image does not exist.
+Talos versions and has to be set explicitly. The preflight registry check fails a plan whose
+installer image does not exist.
 
 :::
 
-With `source: factory`, `installer` is required (`aws`, `azure`, `nocloud`, ...).
+With `source: factory`, the image also depends on the installer type (`aws`, `metal`, `nocloud`,
+...) and secure boot. When `installer` or `secureBoot` is omitted, the operator reads the platform
+and secure boot state of each node, so one plan can cover nodes on different platforms. Set them
+only to override what a node runs today.
+
+:::caution
+
+`source` used to default to `ghcr`. Plans that already exist keep the stored `ghcr` value, but a
+new plan, or one deleted and re-applied, that omits `source` now uses Image Factory. Set
+`source: ghcr` to keep the old behavior. Nodes that were not installed from a factory image report
+no schematic, so set `schematicID` when moving them to `factory`
+(`376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba` is the schematic without any
+customization).
+
+:::
 
 **Without `schematicID`: keep each node's schematic.** The operator detects the schematic each node
 is currently running and uses it for that node's installer image, so a version upgrade does not
@@ -76,8 +89,6 @@ lose the node's system extensions or kernel arguments.
 spec:
   target:
     talosVersion: v1.14.8
-    source: factory
-    installer: nocloud
 ```
 
 **With `schematicID`: set the target schematic.** The given schematic is used for every node. This
@@ -87,10 +98,9 @@ can intentionally change the extensions and customization of the Talos image.
 spec:
   target:
     talosVersion: v1.14.8
-    source: factory
-    installer: aws
     schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
-    secureBoot: true                  # adds the -secureboot suffix
+    installer: aws                    # optional; overrides each node's platform
+    secureBoot: true                  # optional; adds the -secureboot suffix
   groups:
     workers:
       concurrency: 2

@@ -15,7 +15,6 @@ spec:
           secretRef:
             name: kangal-promotions-push   # dockerconfigjson Secret in the operator namespace
     source: factory
-    installer: nocloud
 
   nodeSelector:
     matchLabels:

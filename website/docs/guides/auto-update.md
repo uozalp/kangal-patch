@@ -15,8 +15,8 @@ Auto-update PatchPlan (Watching, patches no nodes itself)
   +-- child PatchPlan <template>-v1.14.8   -> PatchJobs per node
 ```
 
-Because children copy the template's `target`, set `source: factory` on templates that will
-reach Talos 1.14 or later.
+Because children copy the template's `target`, leave `source` at its default (`factory`), which
+Talos 1.14 and later require.
 
 ```yaml
 spec:

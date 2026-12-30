@@ -3,13 +3,15 @@ package patchutil
 import (
 	"fmt"
 
+	"k8s.io/utils/ptr"
+
 	patchv1alpha1 "github.com/uozalp/kangal-patch/api/v1alpha1"
 )
 
 // BuildInstallerImage constructs the full Talos installer image reference from a TargetSpec.
 // nodeSchematicID is used when the target does not specify a schematicID.
 func BuildInstallerImage(t patchv1alpha1.TargetSpec, nodeSchematicID string) (string, error) {
-	if t.Source == "ghcr" || t.Source == "" {
+	if !t.UsesFactory() {
 		return fmt.Sprintf(
 			"ghcr.io/siderolabs/installer:%s",
 			t.TalosVersion,
@@ -25,11 +27,11 @@ func BuildInstallerImage(t patchv1alpha1.TargetSpec, nodeSchematicID string) (st
 	}
 
 	if t.Installer == "" {
-		return "", fmt.Errorf("installer is required when source=factory")
+		return "", fmt.Errorf("installer is required when source=factory and the node's platform is unknown")
 	}
 
 	suffix := ""
-	if t.SecureBoot {
+	if ptr.Deref(t.SecureBoot, false) {
 		suffix = "-secureboot"
 	}
 

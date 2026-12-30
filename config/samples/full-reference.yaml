@@ -19,11 +19,11 @@ spec:
     talosVersion: v1.14.8        # omit to leave Talos untouched and only upgrade Kubernetes
     kubernetesVersion: v1.32.4   # omit to leave Kubernetes untouched; requires controlPlane before workers in strategy.order
     allowTalosDowngrade: false   # default false; allow a talosVersion older than a node runs (rollback). Kubernetes never downgrades
-    source: factory              # default ghcr; factory (factory.talos.dev) or ghcr (ghcr.io/siderolabs/installer)
-    installer: nocloud           # required with source=factory, e.g. aws, azure, metal, nocloud
+    source: factory              # default factory (factory.talos.dev); ghcr (ghcr.io/siderolabs/installer) is legacy, Talos < 1.14
+    # installer: nocloud         # default: each node's own platform, e.g. aws, azure, metal, nocloud
     # 64-char hex schematic ID; with source=factory and omitted, each node keeps its current schematic
     schematicID: 376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
-    secureBoot: false            # default false; only with source=factory
+    # secureBoot: false          # default: as each node booted; only with source=factory
 
     # Auto-update turns the plan into a template that creates a child PatchPlan per new Talos release.
     # It cannot be combined with talosVersion, kubernetesVersion or allowTalosDowngrade, so it is

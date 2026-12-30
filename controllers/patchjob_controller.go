@@ -32,6 +32,7 @@ import (
 type talosAPI interface {
 	GetVersion(ctx context.Context, nodeName string) (string, error)
 	GetSchematicID(ctx context.Context, nodeName string) (string, error)
+	GetInstaller(ctx context.Context, nodeName string) (string, bool, error)
 	Upgrade(ctx context.Context, nodeName, image string) error
 	PatchKubeletVersion(ctx context.Context, nodeName, kubeletImage string) error
 	PatchControlPlaneVersion(ctx context.Context, nodeName, apiServerImage, controllerManagerImage, schedulerImage string) error
@@ -290,7 +291,23 @@ func (r *PatchJobReconciler) initJob(ctx context.Context, patchJob *patchv1alpha
 
 // checksSchematic reports whether the target pins a factory schematic the node must run.
 func checksSchematic(t patchv1alpha1.TargetSpec) bool {
-	return t.Source == "factory" && t.SchematicID != ""
+	return t.UsesFactory() && t.SchematicID != ""
+}
+
+// withNodeInstaller fills in the installer type and secure boot the target leaves unset with the node's.
+func withNodeInstaller(ctx context.Context, talosClient talosAPI, nodeAddr string, t patchv1alpha1.TargetSpec) (patchv1alpha1.TargetSpec, error) {
+	if !t.UsesFactory() || (t.Installer != "" && t.SecureBoot != nil) {
+		return t, nil
+	}
+	platform, secureBoot, err := talosClient.GetInstaller(ctx, nodeAddr)
+	if err != nil {
+		return t, err
+	}
+	t.Installer = firstNonEmpty(t.Installer, platform)
+	if t.SecureBoot == nil {
+		t.SecureBoot = &secureBoot
+	}
+	return t, nil
 }
 
 // needsTalosUpgrade reports whether a node must be upgraded: it runs another Talos version, or
@@ -527,11 +544,15 @@ func (r *PatchJobReconciler) startUpgrade(ctx context.Context, patchJob *patchv1
 		var err error
 		target := patchJob.Spec.Target
 		nodeSchematicID := ""
-		if target.Source == "factory" && target.SchematicID == "" {
+		if target.UsesFactory() && target.SchematicID == "" {
 			nodeSchematicID, err = talosClient.GetSchematicID(ctx, nodeAddr)
 			if err != nil {
 				return r.retryOrFail(ctx, original, patchJob, "failed to detect node schematic ID", err)
 			}
+		}
+
+		if target, err = withNodeInstaller(ctx, talosClient, nodeAddr, target); err != nil {
+			return r.retryOrFail(ctx, original, patchJob, "failed to detect node installer", err)
 		}
 
 		// Build the installer image URL

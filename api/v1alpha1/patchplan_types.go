@@ -292,13 +292,13 @@ type TargetSpec struct {
 	// +optional
 	AllowTalosDowngrade bool `json:"allowTalosDowngrade,omitempty"`
 
-	// Source specifies the image source: "factory" or "ghcr"
+	// Source specifies the image source: "factory" (default) or "ghcr" (legacy, Talos < 1.14)
 	// +kubebuilder:validation:Enum=factory;ghcr
-	// +kubebuilder:default=ghcr
+	// +kubebuilder:default=factory
 	Source string `json:"source,omitempty"`
 
 	// Installer specifies the installer type (e.g., "aws", "azure", "nocloud")
-	// Required when source=factory
+	// When source=factory and this is omitted, each node's own platform is used.
 	// +kubebuilder:validation:Pattern=`^[a-z0-9-]+$`
 	// +optional
 	Installer string `json:"installer,omitempty"`
@@ -310,10 +310,14 @@ type TargetSpec struct {
 	SchematicID string `json:"schematicID,omitempty"`
 
 	// SecureBoot enables secure boot for the installer image
-	// Only applicable when source=factory
-	// +kubebuilder:default=false
+	// Only applicable when source=factory. When omitted, each node keeps the secure boot state it booted with.
 	// +optional
-	SecureBoot bool `json:"secureBoot,omitempty"`
+	SecureBoot *bool `json:"secureBoot,omitempty"`
+}
+
+// UsesFactory reports whether the installer image comes from Image Factory; an empty source does.
+func (t TargetSpec) UsesFactory() bool {
+	return t.Source != "ghcr"
 }
 
 // PatchPlanSpec defines the desired state of PatchPlan

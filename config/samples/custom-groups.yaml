@@ -6,7 +6,6 @@ spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: nocloud
 
   # Node selection: the complete population of the plan; groups never add nodes
   nodeSelector:

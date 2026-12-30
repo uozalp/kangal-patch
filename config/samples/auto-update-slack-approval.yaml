@@ -20,7 +20,6 @@ spec:
           enabled: true
           expireAfter: 72h   # optional; omitted = a pending approval never expires
     source: factory
-    installer: nocloud
 
   nodeSelector:
     matchLabels:

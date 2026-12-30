@@ -254,13 +254,16 @@ func pullInstallerImage(ctx context.Context, reader client.Reader, namespace str
 		return "", "", err
 	}
 	schematicID := ""
-	if target.Source == "factory" {
+	if target.UsesFactory() {
 		if schematicID, err = talosClient.GetSchematicID(ctx, addr); err != nil {
 			return "", "", err
 		}
 	}
 	if !needsTalosUpgrade(target, version, schematicID) {
 		return "", "already at target version", nil
+	}
+	if target, err = withNodeInstaller(ctx, talosClient, addr, target); err != nil {
+		return "", "", err
 	}
 	image, err := patchutil.BuildInstallerImage(target, schematicID)
 	if err != nil {

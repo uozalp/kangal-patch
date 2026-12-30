@@ -16,7 +16,6 @@ spec:
   target:
     talosVersion: v1.14.8
     source: factory
-    installer: nocloud
 
   # Control plane first, then workers; an etcd snapshot is taken before the control plane nodes
   strategy:
